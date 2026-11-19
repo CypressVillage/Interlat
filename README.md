@@ -33,7 +33,7 @@ ALFWorld 评估 → 完整性审计和汇总。
 
 ### 实验配置
 
-默认使用 [`configs/step1.yaml`](configs/step1.yaml)，不传参数时保持原来的实验默认值。
+默认使用 [`configs/step1.yaml`](configs/step1.yaml)，数据输入目录统一由 YAML 指定。
 调整模型、学习率、batch、epoch、损失权重或数据路径，只需修改 YAML，不再修改实现代码。
 当前默认配置的 Base 与缓存使用 `bfloat16`。
 Adapter 参数量由配置维度计算，不再手填常量。
@@ -204,6 +204,57 @@ uv run --no-sync python -m train.train_step1 \
   不要修改旧 manifest 或跳过哈希。现有实验产物未移动或重写。
 - 评估续训目录时将 `--train-dir` 指向新目录，评估输出另选新目录；汇总时传入对应
   `--train-dir`、`--eval-dir`。汇总会追溯并校验父运行日志，只计入续训起点之前的更新。
+
+## Receiver 动作说明修正
+
+修正后的数据已经落盘：训练/selection 在 `data/prepared_eto_v2/`，评估输入在
+`data/eval_eto_v2/valid_seen.jsonl`。后续 Sender、训练和评估直接读取 YAML 选择的
+JSONL 文件，不再执行提示词修正，也不需要再次生成这些数据。
+
+`data_collection/fix_eto_instructions.py` 是手动执行的一次性脚本：从原始 prepared
+输入复制到新目录，只把首条 user 消息动作列表中的 `task {obj} from {recep}` 改为
+`take {obj} from {recep}`，把 `toggle {obj} {recep}` 改为 `use {obj}`。
+它不重放环境、不运行模型、不修改原始 ETO、轨迹动作、观测或 Sender 任务。
+常规 `gen_training_data.py`、`gen_eval_tasks.py` 恢复原有职责，不调用该脚本。
+
+现有 YAML 保持不变。后续新建 YAML 可以自行指定输入目录，例如下面的字段；
+路径从 YAML 读取，不在 Python 中硬编码，也不增加提示版本参数：
+
+```yaml
+data:
+  paths:
+    prepared_dir: data/prepared_eto_v2
+  split:
+    output_dir: ${data.paths.prepared_dir}
+  eval_tasks:
+    output_path: data/eval_eto_v2/valid_seen.jsonl
+```
+
+在新的完整配置中设置这些字段即可直接使用已有修正数据。只有需要从另一份原始
+prepared 输入重新制作时，才手动执行下面的一次性命令（输入、输出路径均从 YAML
+读取；目标必须是不存在的新文件，不会覆盖现有数据）：
+
+```bash
+uv run --no-sync python -m data_collection.fix_eto_instructions \
+  --source-config configs/step1_full_20261109.yaml --config configs/my_experiment.yaml
+uv run --no-sync python -m unittest discover -s tests -p 'test_fix_eto_instructions.py' -v
+```
+
+`data/prepared_eto_v2` 和 `data/eval_eto_v2/valid_seen.jsonl` 已生成，不能原路径覆盖重跑。
+fit 2,244 条、selection 118 条和 valid_seen
+140 条逐条验证：只改变初始 user 消息的两条规则，并增加 `receiver_prompt_version`
+字段，ID、顺序、划分、Sender 任务、轨迹监督与观测完全保留。140 个游戏的实际动作
+模板核对通过。一次性脚本记录源文件、源/目标配置与输出哈希；原有落盘文件的 manifest
+保留生成时的记录，不为本次代码整理改写。
+原始 ETO、旧派生输入、checkpoint、缓存配置和旧实验清单等 18 个受保护文件前后哈希
+一致。详细验证见 `data/eval_eto_v2/validation.json`。
+
+不提供运行时提示版本开关，不自动切换已有 YAML 的数据目录。
+`eto-actions-v2` 仅作为产物中的修正记录，不是运行时开关。原始 ETO 和既有结果不变。
+新实验使用新建 YAML；旧运行使用其保存的原配置和源码。本次没有启动训练或模型评估。
+后续实验使用新结果目录，不得与原提示的结果混合或覆盖。Sender 任务虽未变，旧缓存
+manifest 仍记录旧输入的哈希，不得直接改旧 manifest 绕过一致性检查；如复用缓存，
+需单独记录并验证 Sender 输入不变的关联，不把 Receiver 提示的修正冒充旧实验续跑。
 
 ## 规范与历史
 
