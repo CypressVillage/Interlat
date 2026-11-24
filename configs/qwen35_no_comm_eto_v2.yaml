@@ -1,0 +1,16 @@
+# 未微调 Qwen3.5-9B 无通信基线；与已有 1,000 词元明文规划运行对照。
+data:
+  input_path: data/eval_eto_v2/valid_seen.jsonl
+  validation_path: data/eval_eto_v2/validation.json
+model:
+  name_or_path: Qwen/Qwen3.5-9B
+  revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+  dtype: bfloat16
+  attention: sdpa
+  enable_thinking: false
+evaluation:
+  seed: 0
+  num_tasks: 140
+  max_new_tokens: 1000
+  max_steps: 20
+  output_dir: data/runs/qwen35_no_comm_eto_v2

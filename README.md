@@ -21,7 +21,7 @@ ALFWorld 评估 → 完整性审计和汇总。
 - `data_collection/`
   - `gen_training_data.py`：成功 ETO 子集转换、原 seed-42 的 5% selection 划分。
   - `gen_eval_tasks.py`：准备 140 个 valid_seen 初始状态，不读取专家动作作为答案。
-  - `gen_sender_messages.py`：唯一的采集入口；沿用采样配置、任务 RNG、bf16 缓存与 EOS 对齐。
+  - `gen_sender_messages.py`：发送端采集入口；使用完整环境规则、贪心解码（最多 512 词元），缓存明文规划、规划隐状态和提示词预填充隐状态。
   - `replay_eto_trajectories.py`：公开轨迹在当前环境的重放审计；规范化观察比较，不修改动作、不筛除失败轨迹。
 - `train/train_step1.py`：唯一的三分支训练入口；内含 latent-prefix/text-suffix 混合、CE、负 JS、KL 和 cosine 对齐；默认 3 epochs、无时间上限，选择集 NLL 选 checkpoint。
 - `eval/`
@@ -113,7 +113,13 @@ uv run --no-sync python -m data_collection.gen_sender_messages
 uv run --no-sync python -m data_collection.gen_sender_messages --split eval
 ```
 
-3. 训练与独立任务评估
+发送端提示词中的 `data_collection/alfworld_inst.txt` 原样取自 Interlat `66a89cb` 的
+`eval/alfworld/eval_agent/prompt/instructions/alfworld_inst.txt`。采集配置记录规则文件路径、内容和 SHA-256。
+新缓存默认写入 `sender_rules_20261115/` 下的独立目录；不能续跑旧采样缓存。逐题 `.pt` 仍保存
+与规划词元对齐的最后一层隐状态；`prefill/` 保存完整提示词的最后一层隐状态（不含填充位置），
+逐题 JSON 记录提示词、词元 ID、形状及两份张量的 SHA-256。
+
+3. 训练与独立任务评估（旧版流程；按 11 月 15 日方案，Step 0 检查节点通过前不启动 Step 1 训练）
 ```
 uv run --no-sync python -m train.train_step1
 uv run --no-sync python -m eval.eval_adapter --selection
@@ -255,6 +261,67 @@ fit 2,244 条、selection 118 条和 valid_seen
 后续实验使用新结果目录，不得与原提示的结果混合或覆盖。Sender 任务虽未变，旧缓存
 manifest 仍记录旧输入的哈希，不得直接改旧 manifest 绕过一致性检查；如复用缓存，
 需单独记录并验证 Sender 输入不变的关联，不把 Receiver 提示的修正冒充旧实验续跑。
+
+## Qwen3.5-9B 纯文本通信诊断
+
+`configs/qwen35_text_eto_v2_20261119.yaml` 和 `eval/eval_text_communication.py`
+用于修正后的 140 个 valid_seen 任务。Sender 和 Receiver 都使用固定 revision 的
+Qwen3.5-9B；Sender 只看初始任务并生成计划，计划以普通文本附在初始 user 消息末尾。
+不训练、不使用 adapter、潜在消息、专家动作或旧 Sender 缓存，也不添加 `<bop>/<eop>`。
+
+使用模型原生聊天模板，`enable_thinking=false`；Receiver 仍按修正 ETO 的
+`Thought/Action` 格式作答，贪心解码，每轮最多 100 token，每任务最多 20 个动作。
+Sender 沿用 temperature 0.7、top-p 0.9、top-k 50、最多 5000 token 和逐任务种子。
+Qwen3.5 含循环状态，不能直接沿用旧评估器的 KV cache 回滚；这里每轮重新编码已接受的
+历史，只保留第一个完整动作行与真实环境反馈，不把模型虚构的后续观察送回模型。
+
+GB10 原环境的 Transformers 4.46.3 不支持该模型。新依赖仅安装到被 git 忽略的
+`data/runtime/qwen35_tf53/`，通过 `PYTHONPATH` 加载，保留原 `.venv`、torch 和锁文件：
+
+```bash
+uv --no-config pip install --target data/runtime/qwen35_tf53 \
+  --index-url https://mirrors.aliyun.com/pypi/simple/ transformers==5.3.0 numpy==1.24.4
+# 先将 YAML 指定 revision 的 Qwen/Qwen3.5-9B 下载到 Hugging Face 缓存。
+PYTHONPATH="$PWD/data/runtime/qwen35_tf53" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  uv run --no-sync python -u -m eval.eval_text_communication
+```
+
+首次调试可使用 `--limit 1 --out-dir data/runs/qwen35_text_eto_v2_20261119_smoke`；
+正式运行不加 `--limit`。输入校验以 `data/eval_eto_v2/validation.json` 中的 SHA-256
+为准，另外逐个核验游戏文件。配置、源码快照、依赖版本、Sender 文本及 token、
+每轮真实输入 token、输出、实际动作和反馈保存在独立输出目录。相同命令可续跑，
+来源不一致时拒绝复用目录；`state.json` 区分运行、失败和完成，只有最终完整运行才写
+`complete.json`。`summary.json` 的任务完成率由环境 `won` 判定；执行错误单列且不从
+分母悄悄排除，触及 token/动作上限和 Sender 截断也有记录。
+
+这是单次文本通信测试，不是文本通信增益的对照实验；模板、通信边界和模型都与旧实验
+不同，不能将差异单独归因于模型或动作说明修正。实际结果以输出目录中的完成状态和
+汇总为准，配置与脚本本身不表示评估已完成。
+
+本次完整运行已结束：成功 **1/140（0.71%）**，125 个任务因每轮 100 token 上限而
+停止，14 个达到 20 步上限，无执行错误。该成功率仅对应上述固定预算；不能当作
+不受预算限制的模型能力。完整运行记录、哈希和复现条件见
+[运行清单](docs/runs/2026-11-19-qwen35-text/README.md)。
+
+### Qwen3.5-9B 无通信对照
+
+`eval/no_comm.py` 只读取专用配置 `configs/qwen35_no_comm_eto_v2.yaml`。
+默认使用相同的修正版 `valid_seen` 140 题和冻结模型版本，保持原接收端动作说明，
+每轮最多 1,000 词元、每题最多 20 个动作。不调用发送端，不加载适配器，移除首轮末尾的规划引导语。
+
+沿用上节的 Transformers 5.3.0 环境和本地模型缓存，从 `code/` 运行：
+
+```bash
+PYTHONPATH="$PWD/data/runtime/qwen35_tf53" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
+  uv run --no-sync python -u -m eval.no_comm --limit 1 --out-dir data/runs/qwen35_no_comm_eto_v2_smoke
+```
+
+全量运行去掉 `--limit` 和 `--out-dir`，默认输出到 `data/runs/qwen35_no_comm_eto_v2/`。
+每题的 `episode.json` 记录初始消息、每轮输入输出词元、动作、环境反馈和终止原因；
+`summary.json` 汇总成功率和失败原因，`state.json` 记录进度。相同配置、输入、源码和依赖版本可续跑，
+已落盘的题不会重跑；如需改参数或重跑个别错误题，使用新的输出目录。
+若只想试跑时打开模型原生 thinking，加 `--enable-thinking` 并指定另一输出目录；
+该开关不改变 YAML 的默认设置，生成预算仍包括 thinking 词元。
 
 ## 规范与历史
 

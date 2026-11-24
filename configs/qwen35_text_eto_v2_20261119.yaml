@@ -1,0 +1,23 @@
+# 纯文本通信诊断；不训练、不加载 adapter、不读取专家动作或旧 Sender 缓存。
+# 双方使用同一 Qwen3.5-9B；原生模板关闭 thinking，保留 ETO Thought/Action 格式。
+data:
+  input_path: data/eval_eto_v2/valid_seen.jsonl
+  validation_path: data/eval_eto_v2/validation.json
+model:
+  name_or_path: Qwen/Qwen3.5-9B
+  revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+  dtype: bfloat16
+  attention: sdpa
+  enable_thinking: false
+sender:
+  seed: 42
+  max_new_tokens: 5000
+  temperature: 0.7
+  top_p: 0.9
+  top_k: 50
+evaluation:
+  seed: 0
+  num_tasks: 140
+  max_new_tokens: 1000
+  max_steps: 20
+  output_dir: data/runs/qwen35_text_eto_v2_20261119

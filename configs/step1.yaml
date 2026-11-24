@@ -23,14 +23,10 @@ data:
     output_path: ${data.paths.run_dir}/valid_seen.jsonl
   # Sender 离线生成计划并缓存隐藏状态。
   collection:
-    seed: 42
     batch_size: 8
-    max_new_tokens: 5000
-    temperature: 0.7
-    top_p: 0.9
-    top_k: 50
-    train_latents: ${data.paths.run_dir}/latents
-    eval_latents: ${data.paths.run_dir}/eval_latents
+    max_new_tokens: 512
+    train_latents: ${data.paths.run_dir}/sender_rules_20261115/latents
+    eval_latents: ${data.paths.run_dir}/sender_rules_20261115/eval_latents
 
 model:
   sender:
