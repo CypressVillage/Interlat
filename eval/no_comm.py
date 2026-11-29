@@ -4,12 +4,13 @@ import importlib.metadata
 import json
 import os
 from pathlib import Path
+import random
 import signal
 import time
 
 from alfworld_utils import make_plain_tw_env, process_ob, strip_intro_text
 from configs.config import CODE_ROOT, load_config
-from eval.eval_text_communication import PLAN_INTRO, generate, summarize, validate_rows, validate_tokenizer
+from eval.eval_text_communication import PLAN_INTRO, generate, summarize, task_type, validate_rows, validate_tokenizer
 from eval.turns import PROTOCOL, action_turn
 from utils.hashing import sha256_file, write_json
 
@@ -20,9 +21,17 @@ SOURCES = ('eval/no_comm.py', 'eval/eval_text_communication.py', 'eval/turns.py'
 LIGHT_GOAL_HINT = ('For a task that asks you to look at an object under a desklamp or examine it with a desklamp, '
     'first pick up the target object. While holding it, go to the desklamp and turn it on '
     'with `use {obj}` (where `{obj}` is the desklamp).')
+NAVIGATION_HINT = ('Before opening a container or taking an object from it, use `go to {recep}` '
+    'if you are not already at that container, and read the resulting observation. '
+    'Open a container only if the observation says it is closed. '
+    'Take an object only after you see it, using the exact object and container names from the observation, including their numbers.')
+PLACEMENT_HINT = ('For a placement action, output `put {obj} in/on {recep}`. '
+    'Write `in/on` exactly as shown, including the slash; do not replace it with just `in` or `on`.')
+PLACEMENT_TASKS = {'pick_and_place_simple', 'pick_clean_then_place_in_recep',
+    'pick_cool_then_place_in_recep', 'pick_heat_then_place_in_recep', 'pick_two_obj_and_place'}
 
 
-def initial_history(row, light_goal_hint=False):
+def initial_history(row, light_goal_hint=False, navigation_hint=False, placement_hint=False):
     history = [dict(message) for message in row['messages'][:2]]
     if [m['role'] for m in history] != ['system', 'user']:
         raise ValueError('expected initial system/user messages')
@@ -33,13 +42,26 @@ def initial_history(row, light_goal_hint=False):
     history[1]['content'] = content[:-len(suffix)]
     if light_goal_hint and Path(row['game_file']).parent.parent.name.split('-')[0] == 'look_at_obj_in_light':
         history[1]['content'] += '\n\n' + LIGHT_GOAL_HINT
+    if navigation_hint:
+        history[1]['content'] += '\n\n' + NAVIGATION_HINT
+    if placement_hint and task_type(row) in PLACEMENT_TASKS:
+        history[1]['content'] += '\n\n' + PLACEMENT_HINT
     return history
+
+
+def placement_sample(rows, count, seed):
+    candidates = [row for row in rows if task_type(row) in PLACEMENT_TASKS]
+    if not 1 <= count <= len(candidates):
+        raise ValueError(f'placement sample size must be between 1 and {len(candidates)}')
+    return random.Random(seed).sample(candidates, count)
 
 
 def rollout(model, tok, row, config):
     rec = {'id': row['id'], 'success': False, 'n_steps': 0, 'reason': None,
         'protocol': PROTOCOL, 'initial_messages': initial_history(row,
-            light_goal_hint=config['evaluation'].get('light_goal_hint', False)), 'turns': [],
+            light_goal_hint=config['evaluation'].get('light_goal_hint', False),
+            navigation_hint=config['evaluation'].get('navigation_hint', False),
+            placement_hint=config['evaluation'].get('placement_hint', False)), 'turns': [],
         'actions': [], 'observations': [], 'admissible': [], 'outputs': []}
     history = list(rec['initial_messages'])
     env = None
@@ -109,7 +131,10 @@ def save_json(path, value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--limit', type=int, help='smoke only; requires a separate --out-dir')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--limit', type=int, help='smoke only; requires a separate --out-dir')
+    selection.add_argument('--sample-placement', type=int, help='random sample of placement tasks; requires --out-dir')
+    parser.add_argument('--sample-seed', type=int, help='seed for --sample-placement (default: 42)')
     parser.add_argument('--out-dir', type=Path, help='override the dedicated output directory')
     parser.add_argument('--enable-thinking', action='store_true',
         help='enable the native thinking template for this run; requires --out-dir')
@@ -117,12 +142,19 @@ def main(argv=None):
         help='override the per-turn generation budget; requires --out-dir')
     parser.add_argument('--light-goal-hint', action='store_true',
         help='clarify the completion rule for look-at-object-in-light tasks; requires --out-dir')
+    parser.add_argument('--navigation-hint', action='store_true',
+        help='clarify navigation and exact-name requirements before open/take; requires --out-dir')
+    parser.add_argument('--placement-hint', action='store_true',
+        help='clarify the literal in/on placement syntax; requires --out-dir')
     args = parser.parse_args(argv)
     if args.limit is not None and (args.limit < 1 or args.out_dir is None):
         parser.error('--limit must be positive and requires --out-dir')
     if args.max_new_tokens is not None and args.max_new_tokens < 1:
         parser.error('--max-new-tokens must be positive')
-    override = args.enable_thinking or args.max_new_tokens is not None or args.light_goal_hint
+    if args.sample_seed is not None and args.sample_placement is None:
+        parser.error('--sample-seed requires --sample-placement')
+    override = (args.enable_thinking or args.max_new_tokens is not None or args.light_goal_hint
+        or args.navigation_hint or args.placement_hint or args.sample_placement is not None)
     if override and args.out_dir is None:
         parser.error('experimental overrides require a separate --out-dir')
 
@@ -133,13 +165,31 @@ def main(argv=None):
         config['evaluation']['max_new_tokens'] = args.max_new_tokens
     if args.light_goal_hint:
         config['evaluation']['light_goal_hint'] = True
+    if args.navigation_hint:
+        config['evaluation']['navigation_hint'] = True
+    if args.placement_hint:
+        config['evaluation']['placement_hint'] = True
     rows = validate_rows(config)
+    scope = 'full valid_seen'
+    sampling = None
     if args.limit is not None:
         if args.limit >= len(rows):
             parser.error('--limit must be smaller than the full task count')
         rows = rows[:args.limit]
+        scope = 'smoke'
+    elif args.sample_placement is not None:
+        seed = args.sample_seed if args.sample_seed is not None else 42
+        sampling = {'method': 'uniform without replacement', 'seed': seed,
+            'population': sum(task_type(row) in PLACEMENT_TASKS for row in rows),
+            'size': args.sample_placement}
+        try:
+            rows = placement_sample(rows, args.sample_placement, seed)
+        except ValueError as error:
+            parser.error(str(error))
+        scope = 'random placement sample from valid_seen'
     for row in rows:
-        initial_history(row, light_goal_hint=args.light_goal_hint)
+        initial_history(row, light_goal_hint=args.light_goal_hint, navigation_hint=args.navigation_hint,
+            placement_hint=args.placement_hint)
     default_out = Path(config['evaluation']['output_dir'])
     out = (args.out_dir or default_out).resolve()
     if args.limit is not None and out == default_out.resolve():
@@ -147,7 +197,7 @@ def main(argv=None):
     if override and out == default_out.resolve():
         parser.error('override output must be separate from the configured default directory')
     provenance = {'settings': config, 'ids': [row['id'] for row in rows],
-        'scope': 'smoke' if args.limit is not None else 'full valid_seen',
+        'scope': scope,
         'protocol': PROTOCOL, 'communication': 'no_comm',
         'config_sha256': sha256_file(CONFIG_PATH),
         'data_sha256': sha256_file(config['data']['input_path']),
@@ -155,6 +205,8 @@ def main(argv=None):
         'code': {p: sha256_file(CODE_ROOT / p) for p in SOURCES},
         'versions': {p: importlib.metadata.version(p) for p in (
             'torch', 'transformers', 'tokenizers', 'huggingface-hub', 'numpy', 'alfworld', 'textworld')}}
+    if sampling is not None:
+        provenance['sampling'] = sampling
     out.mkdir(parents=True, exist_ok=True)
     manifest = out / 'config.json'
     if manifest.exists():
