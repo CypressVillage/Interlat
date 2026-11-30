@@ -1,16 +1,18 @@
 """Prepare the configured successful ETO source with upstream conversation merging.
 
-Paper's 5% selection ratio, upstream seed-42 shuffle. No evaluation tasks run.
+Step 0 groups successful trajectories by game_file before splitting them.
+Historical configurations retain the original trajectory split. No evaluation tasks run.
 """
 import argparse
 import json
 import random
 from pathlib import Path
 from configs.config import config_for_parser, load_config
+from data_collection.receiver_prompt import PROMPT_VERSION, STEP0_NO_COMM, initial_messages, require_no_plan
 from utils.hashing import sha256_file, write_json
 
 
-def convert(row, games=None):
+def convert(row, games=None, *, no_comm=False):
     games = games if games is not None else load_config()['data']['source']['alfworld_games']
     turns = row['conversations']
     if len(turns) < 4:
@@ -25,12 +27,7 @@ def convert(row, games=None):
         if turn['from'] != expected_role:
             raise ValueError(f"{row['id']}: nonalternating dialogue")
 
-    first = turns[0]['value'] + '\n' + turns[2]['value']
-    first += '\nNow, you are given a step-by-step plan to complete this task as follow: '
-    messages = [
-        {'role': 'system', 'content': 'You are a helpful assistant.'},
-        {'role': 'user', 'content': first}
-    ]
+    messages = initial_messages(turns[0]['value'], turns[2]['value'], no_comm=no_comm)
 
     for turn in turns[3:]:
         role = 'assistant' if turn['from'] == 'gpt' else 'user'
@@ -38,6 +35,8 @@ def convert(row, games=None):
             'role': role,
             'content': turn['value']
         })
+    if no_comm:
+        require_no_plan(messages)
 
     games = Path(games).resolve()
     game = (Path(row['game_file']) / 'game.tw-pddl').resolve()
@@ -50,8 +49,27 @@ def convert(row, games=None):
         'id': row['id'],
         'game_file': str(game),
         'sender_task': turns[2]['value'],
-        'messages': messages
+        'messages': messages,
+        **({'receiver_prompt_version': PROMPT_VERSION} if no_comm else {}),
     }
+
+
+def split_by_game(rows, fraction, seed):
+    games = sorted({r['game_file'] for r in rows})
+    if len(games) < 2 or not 0 < fraction < 1:
+        raise ValueError('game split requires at least two games and a fraction between zero and one')
+    random.Random(seed).shuffle(games)
+    n = max(1, int(len(games) * fraction))
+    games_by_split = {'selection': sorted(games[:n]), 'fit': sorted(games[n:])}
+    selection = set(games_by_split['selection'])
+    splits = {'selection': [], 'fit': []}
+    for row in rows:
+        splits['selection' if row['game_file'] in selection else 'fit'].append(row)
+    observed = {name: {r['game_file'] for r in rs} for name, rs in splits.items()}
+    if (observed['fit'] & observed['selection']
+            or any(observed[name] != set(paths) for name, paths in games_by_split.items())):
+        raise ValueError('game_file split verification failed')
+    return splits, games_by_split
 
 
 def main():
@@ -82,11 +100,27 @@ def main():
         if (record.get('success') is not True or record.get('reason') != 'won'
                 or 'error' in record or 'close_error' in record):
             raise ValueError(f'{trajectory_id}: training source contains an unsuccessful trajectory')
-    rows = [ convert(r, ALFWORLD_GAMES) for r in raw ]
+    step0 = experiment['data'].get('receiver_prompt_mode') == STEP0_NO_COMM
+    rows = [convert(r, ALFWORLD_GAMES, no_comm=step0) for r in raw]
+    if step0:
+        splits, games_by_split = split_by_game(rows, data['selection_fraction'], DATA_SPLIT_SEED)
+    else:
+        random.Random(DATA_SPLIT_SEED).shuffle(rows)
+        n = max(1, int(len(rows) * data['selection_fraction']))
+        splits = {'selection': rows[:n], 'fit': rows[n:]}
     out.mkdir(parents = True, exist_ok = False)
 
-    random.Random(DATA_SPLIT_SEED).shuffle(rows)
-    n = max(1,int(len(rows)*data['selection_fraction']));splits = {'selection':rows[:n],'fit':rows[n:]}
+    split_metadata = {}
+    if step0:
+        games_root = Path(ALFWORLD_GAMES).resolve()
+        split_manifest = out / 'game_file_split.json'
+        split_hash = write_json(split_manifest, {name: [Path(p).relative_to(games_root).as_posix() for p in paths]
+                                                for name, paths in games_by_split.items()})
+        split_metadata = {'split_unit': 'game_file', 'game_overlap_count': 0,
+                          'game_counts': {name: len(paths) for name, paths in games_by_split.items()},
+                          'assistant_turn_counts': {name: sum(m['role'] == 'assistant' for r in rs for m in r['messages'])
+                                                    for name, rs in splits.items()},
+                          'game_file_split': {'path': split_manifest.name, 'sha256': split_hash}}
     hashes = {}
     for split,rs in splits.items():
         for r in rs:
@@ -107,13 +141,16 @@ def main():
             'shuffle_seed':DATA_SPLIT_SEED,
             'selection_fraction':data['selection_fraction'],
             'experiment': {'settings': experiment, 'arguments': vars(arg)},
-            'rounding':'floor',
+            'rounding': 'floor, at least one selection game' if step0 else 'floor',
             'filtering':'successful replay only; no additional filtering during preparation',
             'action_rewriting':'none',
-            'scope':'user-authorized paper-alignment variant, not existing Step1 split',
+            'scope': ('Step 0 single-agent Receiver training' if step0 else
+                      'user-authorized paper-alignment variant, not existing Step1 split'),
+            **split_metadata,
             'limitations': [
                 'Published ETO source is verified; exact final Interlat training artifact remains unverified.',
-                'Selection ratio from paper; shuffle seed from upstream; exact paper split unavailable.',
+                ('5% selection fraction and seed 42 retained; this is a new game-level split.' if step0 else
+                 'Selection ratio from paper; shuffle seed from upstream; exact paper split unavailable.'),
                 'Uses current-environment successful replay records and preserves original supervision text.',
                 'Task success does not imply all intermediate observations match.'
             ]

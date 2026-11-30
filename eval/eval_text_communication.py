@@ -98,8 +98,9 @@ def generate(model, tok, history, config, sender=False):
     import torch
     from transformers import StoppingCriteria, StoppingCriteriaList
 
+    template_options = {key: config['model'][key] for key in ('enable_thinking',) if key in config['model']}
     ids = tok.apply_chat_template(history, tokenize=True, return_dict=False, add_generation_prompt=True,
-        enable_thinking=config['model']['enable_thinking'])
+        **template_options)
     prompt_length = len(ids)
 
     class ActionLineStop(StoppingCriteria):

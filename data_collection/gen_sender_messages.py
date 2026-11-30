@@ -20,6 +20,7 @@ MAX_PLAN_TOKENS = 512
 
 
 def sender_prompt(task, rules):
+    rules = rules.rstrip('\n')
     return (
         f'<|im_start|>user\n{rules}\n\n'
         'The instructions above describe how the executing agent interacts with the environment. '

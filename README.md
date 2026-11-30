@@ -262,6 +262,45 @@ fit 2,244 条、selection 118 条和 valid_seen
 manifest 仍记录旧输入的哈希，不得直接改旧 manifest 绕过一致性检查；如复用缓存，
 需单独记录并验证 Sender 输入不变的关联，不把 Receiver 提示的修正冒充旧实验续跑。
 
+## Step 0 数据与评测输入准备
+
+从 `code/` 运行下列命令。配置 `configs/step0.yaml` 读取已有的 ETO 成功轨迹及重放审计，输出到独立的 `data/runs/step0/`；不改写历史数据或旧实验配置。训练数据按 `game_file` 划分（种子 42，约 5% 游戏用于内部验证），`prepared/manifest.json` 记录轨迹数、专家回应轮数、两侧游戏数和 `game_file_split.json` 的 SHA-256。两种输入都只应用 `take` / `use` 修正，不附加规划或其他提示。
+
+```bash
+uv run --frozen python -m data_collection.gen_training_data --config configs/step0.yaml
+uv run --frozen python -m data_collection.gen_eval_tasks --config configs/step0.yaml
+uv run --frozen python -m eval.no_comm --config configs/step0.yaml --validate-only
+uv run --frozen python -m unittest discover -s tests -p 'test_step0_data.py' -v
+```
+
+前两条命令只生成数据，不运行模型；第二条会重置 140 个 `valid_seen` 游戏以读取初始观测，可能需要几分钟。同一路径不会覆盖已生成的输入。发送端的规则已经同步修正；后续用同一配置运行 `data_collection.gen_sender_messages --split eval`，在独立路径生成规则完整、上限 512 词元的规划。
+
+### Step 0 无通信评测（SGLang）
+
+评测进程不再加载模型权重，只用本地分词器生成输入词元 ID；SGLang 接收这些 ID，返回生成词元和停止原因。仍使用贪心解码、每轮 512 词元、每题 20 步，不传思考模式选项。每轮以首个完整 `Action:` 行、结束词元或预算到达为界，只把接受的助手文本和真实环境反馈加入对话。训练、发送端数据生成和历史诊断不切换引擎。
+
+微调完成后，先在独立的 SGLang 环境启动本地合并模型；不要把 SGLang 安装到项目锁定环境。服务须以 BF16 加载，不量化，且 `--model-path` 和分词器路径必须与评测看到的 checkpoint 绝对路径相同。容器部署时，把模型目录以同一绝对路径挂载进容器。以下是 GB10 上用本地 SGLang 镜像起独立服务的示例（确保 GPU 有足够空闲内存，不停止或复用其他模型的服务）：
+
+```bash
+CKPT=$(realpath /path/to/merged-receiver)
+docker run --rm --gpus all --network host --shm-size 2g \
+  --mount "type=bind,source=$CKPT,target=$CKPT,readonly" \
+  lmsysorg/sglang@sha256:febfb971c7352570fc445c466ebd6ffc9d896024958e544a60f2137fd85856b1 \
+  uv run --no-project --offline --python /usr/bin/python3.12 python -m sglang.launch_server \
+  --model-path "$CKPT" --tokenizer-path "$CKPT" --host 127.0.0.1 --port 31009 \
+  --dtype bfloat16 --kv-cache-dtype bfloat16 --attention-backend triton --sampling-backend pytorch
+```
+
+服务就绪后，从 `code/` 在另一终端执行单题试跑（GB10 使用现有环境的 `uv run --no-sync`）：
+
+```bash
+CKPT=$(realpath /path/to/merged-receiver)
+uv run --no-sync python -m eval.no_comm --config configs/step0.yaml \
+  --receiver-checkpoint "$CKPT" --limit 1 --out-dir data/runs/step0/eval/no_comm_sglang_smoke
+```
+
+服务地址不同时传 `--sglang-url`。全量评测去掉 `--limit` 和 `--out-dir`，默认写入 `data/runs/step0/eval/no_comm_sglang/`。输出配置记录 SGLang 版本、服务设置和 checkpoint 元数据哈希；不得与旧引擎结果续跑混用。服务请求失败会中断运行，不把该题记成模型失败；修复服务后可用相同配置续跑。`--validate-only` 不需要启动服务。
+
 ## Qwen3.5-9B 纯文本通信诊断
 
 `configs/qwen35_text_eto_v2_20261119.yaml` 和 `eval/eval_text_communication.py`

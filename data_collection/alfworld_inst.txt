@@ -7,7 +7,7 @@ The available actions are:
 3. put {obj} in/on {recep}
 4. open {recep}
 5. close {recep}
-6. toggle {obj} {recep}
+6. use {obj}
 7. clean {obj} with {recep}
 8. heat {obj} with {recep}
 9. cool {obj} with {recep}

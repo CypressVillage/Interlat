@@ -1,4 +1,4 @@
-"""Evaluate the frozen Qwen3.5 Receiver without a Sender or plan."""
+"""Evaluate a frozen Receiver without a Sender or plan."""
 import argparse
 import importlib.metadata
 import json
@@ -8,9 +8,11 @@ import random
 import signal
 import time
 
-from alfworld_utils import make_plain_tw_env, process_ob, strip_intro_text
+from alfworld_utils import list_games, make_plain_tw_env, process_ob, strip_intro_text
 from configs.config import CODE_ROOT, load_config
+from data_collection.receiver_prompt import PROMPT_VERSION, STEP0_NO_COMM, initial_messages, require_no_plan
 from eval.eval_text_communication import PLAN_INTRO, generate, summarize, task_type, validate_rows, validate_tokenizer
+from eval.sglang_backend import SGLangError, SGLangReceiver
 from eval.turns import PROTOCOL, action_turn
 from utils.hashing import sha256_file, write_json
 
@@ -31,10 +33,47 @@ PLACEMENT_TASKS = {'pick_and_place_simple', 'pick_clean_then_place_in_recep',
     'pick_cool_then_place_in_recep', 'pick_heat_then_place_in_recep', 'pick_two_obj_and_place'}
 
 
-def initial_history(row, light_goal_hint=False, navigation_hint=False, placement_hint=False):
+def validate_step0_rows(config):
+    path = Path(config['data']['eval_tasks']['output_path'])
+    manifest = json.loads(path.with_suffix('.manifest.json').read_text())
+    if manifest['experiment']['settings']['data'].get('receiver_prompt_mode') != STEP0_NO_COMM:
+        raise ValueError('expected a Step 0 evaluation manifest')
+    if sha256_file(path) != manifest['sha256']:
+        raise ValueError('Step 0 evaluation input checksum mismatch')
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    if (len(rows) != manifest['count'] or len(rows) != config['evaluation']['num_tasks']
+            or len({r['id'] for r in rows}) != len(rows)
+            or len({Path(r['game_file']).resolve() for r in rows}) != len(rows)):
+        raise ValueError('expected the complete unique valid_seen task set')
+    games = Path(config['data']['source']['alfworld_games']).resolve()
+    expected_games = {str((games / game).resolve()) for game in list_games(str(games), 'valid_seen')}
+    if {str(Path(r['game_file']).resolve()) for r in rows} != expected_games:
+        raise ValueError('Step 0 evaluation games differ from canonical valid_seen')
+    source = Path(config['data']['source']['eto_path'])
+    if sha256_file(source) != manifest['source']:
+        raise ValueError('Step 0 ETO instruction source checksum mismatch')
+    instruction = json.loads(source.read_text())[0]['conversations'][0]['value']
+    for row in rows:
+        game = Path(row['game_file']).resolve()
+        if (row['split'] != 'valid_seen' or not game.is_relative_to(games / 'valid_seen')
+                or row.get('receiver_prompt_version') != PROMPT_VERSION
+                or sha256_file(game) != row['game_sha256']):
+            raise ValueError('invalid Step 0 task provenance: ' + row['id'])
+        expected = initial_messages(instruction, row['sender_task'], no_comm=True)
+        if row['messages'] != expected:
+            raise ValueError('expected a corrected, plan-free Step 0 task: ' + row['id'])
+    return rows
+
+
+def initial_history(row, light_goal_hint=False, navigation_hint=False, placement_hint=False, *, step0=False):
     history = [dict(message) for message in row['messages'][:2]]
     if [m['role'] for m in history] != ['system', 'user']:
         raise ValueError('expected initial system/user messages')
+    if step0:
+        if light_goal_hint or navigation_hint or placement_hint:
+            raise ValueError('diagnostic prompt hints are not allowed for Step 0')
+        require_no_plan(history)
+        return history
     content = history[1]['content']
     suffix = '\n' + PLAN_INTRO
     if not content.endswith(suffix) or PLAN_INTRO in content[:-len(suffix)]:
@@ -56,12 +95,13 @@ def placement_sample(rows, count, seed):
     return random.Random(seed).sample(candidates, count)
 
 
-def rollout(model, tok, row, config):
+def rollout(generate_turn, row, config):
     rec = {'id': row['id'], 'success': False, 'n_steps': 0, 'reason': None,
         'protocol': PROTOCOL, 'initial_messages': initial_history(row,
             light_goal_hint=config['evaluation'].get('light_goal_hint', False),
             navigation_hint=config['evaluation'].get('navigation_hint', False),
-            placement_hint=config['evaluation'].get('placement_hint', False)), 'turns': [],
+            placement_hint=config['evaluation'].get('placement_hint', False),
+            step0=config['data'].get('receiver_prompt_mode') == STEP0_NO_COMM), 'turns': [],
         'actions': [], 'observations': [], 'admissible': [], 'outputs': []}
     history = list(rec['initial_messages'])
     env = None
@@ -71,7 +111,7 @@ def rollout(model, tok, row, config):
         if ' '.join(strip_intro_text(state['feedback']).split()) != ' '.join(row['sender_task'].split()):
             raise ValueError('initial environment observation does not match prepared input')
         for _ in range(config['evaluation']['max_steps']):
-            output = generate(model, tok, history, config)
+            output = generate_turn(history)
             rec['turns'].append(output)
             try:
                 parsed = action_turn(output['raw_output'], final=output['ended_eos'])
@@ -99,6 +139,8 @@ def rollout(model, tok, row, config):
                 {'role': 'user', 'content': 'Observation: ' + observation}])
         else:
             rec['reason'] = 'max_steps'
+    except SGLangError:
+        raise
     except Exception as error:
         rec.update(reason='execution_error', error=repr(error))
     finally:
@@ -113,12 +155,29 @@ def load_model(config):
 
     mc = config['model']
     name = mc['name_or_path']
-    kwargs = {'revision': mc['revision'], 'local_files_only': True}
+    kwargs = {'local_files_only': True, 'revision': mc['revision']}
     tok = AutoTokenizer.from_pretrained(name, **kwargs)
     validate_tokenizer(tok, AutoConfig.from_pretrained(name, **kwargs))
     model = AutoModelForImageTextToText.from_pretrained(name, **kwargs,
         dtype=getattr(torch, mc['dtype']), attn_implementation=mc['attention']).cuda().eval()
     return model.requires_grad_(False), tok
+
+
+def step0_generator(checkpoint, engine, settings):
+    from transformers import AutoConfig, AutoTokenizer, GenerationConfig
+
+    tok = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+    if (checkpoint / 'generation_config.json').is_file():
+        generation = GenerationConfig.from_pretrained(checkpoint, local_files_only=True)
+    else:
+        model_config = AutoConfig.from_pretrained(checkpoint, local_files_only=True)
+        generation = GenerationConfig.from_model_config(model_config)
+    eos = generation.eos_token_id
+    eos = eos if isinstance(eos, list) else [eos]
+    eos = sorted({token for token in [*eos, tok.eos_token_id,
+        tok.convert_tokens_to_ids('<|im_end|>')] if token is not None})
+    return lambda history: engine.generate(tok, history, settings, eos,
+        repetition_penalty=generation.repetition_penalty)
 
 
 def save_json(path, value):
@@ -131,6 +190,10 @@ def save_json(path, value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config', type=Path, default=CONFIG_PATH, help='diagnostic or Step 0 YAML')
+    parser.add_argument('--receiver-checkpoint', type=Path, help='merged local Step 0 Receiver (required for inference)')
+    parser.add_argument('--sglang-url', help='Step 0 SGLang server URL (default: http://127.0.0.1:31009)')
+    parser.add_argument('--validate-only', action='store_true', help='validate Step 0 inputs without loading a model')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--limit', type=int, help='smoke only; requires a separate --out-dir')
     selection.add_argument('--sample-placement', type=int, help='random sample of placement tasks; requires --out-dir')
@@ -158,7 +221,19 @@ def main(argv=None):
     if override and args.out_dir is None:
         parser.error('experimental overrides require a separate --out-dir')
 
-    config = load_config(CONFIG_PATH)
+    config = load_config(args.config)
+    step0 = config['data'].get('receiver_prompt_mode') == STEP0_NO_COMM
+    if step0:
+        if override:
+            parser.error('Step 0 does not allow diagnostic prompt, decoding or sampling overrides')
+        if args.validate_only:
+            print(json.dumps({'validated': len(validate_step0_rows(config)), 'split': 'valid_seen'}))
+            return
+        if args.receiver_checkpoint is None or not (args.receiver_checkpoint / 'config.json').is_file():
+            parser.error('Step 0 inference requires --receiver-checkpoint pointing to the merged local model')
+        config['evaluation']['receiver_checkpoint_path'] = str(args.receiver_checkpoint.resolve())
+    elif args.receiver_checkpoint is not None or args.validate_only or args.sglang_url is not None:
+        parser.error('--receiver-checkpoint, --validate-only and --sglang-url are Step 0 options')
     if args.enable_thinking:
         config['model']['enable_thinking'] = True
     if args.max_new_tokens is not None:
@@ -169,7 +244,7 @@ def main(argv=None):
         config['evaluation']['navigation_hint'] = True
     if args.placement_hint:
         config['evaluation']['placement_hint'] = True
-    rows = validate_rows(config)
+    rows = validate_step0_rows(config) if step0 else validate_rows(config)
     scope = 'full valid_seen'
     sampling = None
     if args.limit is not None:
@@ -189,22 +264,33 @@ def main(argv=None):
         scope = 'random placement sample from valid_seen'
     for row in rows:
         initial_history(row, light_goal_hint=args.light_goal_hint, navigation_hint=args.navigation_hint,
-            placement_hint=args.placement_hint)
+            placement_hint=args.placement_hint, step0=step0)
     default_out = Path(config['evaluation']['output_dir'])
     out = (args.out_dir or default_out).resolve()
     if args.limit is not None and out == default_out.resolve():
         parser.error('smoke output must be separate from the configured full-run directory')
     if override and out == default_out.resolve():
         parser.error('override output must be separate from the configured default directory')
+    data_path = Path(config['data']['eval_tasks']['output_path'] if step0 else config['data']['input_path'])
+    validation_path = data_path.with_suffix('.manifest.json') if step0 else config['data']['validation_path']
+    sources = SOURCES + ('data_collection/receiver_prompt.py', 'data_collection/fix_eto_instructions.py',
+        'eval/sglang_backend.py') if step0 else SOURCES
+    packages = ('torch', 'transformers', 'tokenizers', 'huggingface-hub', 'numpy', 'alfworld', 'textworld')
     provenance = {'settings': config, 'ids': [row['id'] for row in rows],
         'scope': scope,
         'protocol': PROTOCOL, 'communication': 'no_comm',
-        'config_sha256': sha256_file(CONFIG_PATH),
-        'data_sha256': sha256_file(config['data']['input_path']),
-        'validation_sha256': sha256_file(config['data']['validation_path']),
-        'code': {p: sha256_file(CODE_ROOT / p) for p in SOURCES},
-        'versions': {p: importlib.metadata.version(p) for p in (
-            'torch', 'transformers', 'tokenizers', 'huggingface-hub', 'numpy', 'alfworld', 'textworld')}}
+        'config_sha256': sha256_file(args.config),
+        'data_sha256': sha256_file(data_path),
+        'validation_sha256': sha256_file(validation_path),
+        'code': {p: sha256_file(CODE_ROOT / p) for p in sources},
+        'versions': {p: importlib.metadata.version(p) for p in packages + (('requests',) if step0 else ())}}
+    if step0:
+        checkpoint = Path(config['evaluation']['receiver_checkpoint_path'])
+        engine = SGLangReceiver(args.sglang_url or 'http://127.0.0.1:31009', checkpoint,
+            config['model']['receiver']['dtype'])
+        provenance['inference'] = engine.provenance
+        provenance['checkpoint_metadata'] = {p.name: sha256_file(p) for p in checkpoint.iterdir()
+            if p.is_file() and p.suffix in ('.json', '.jinja', '.txt')}
     if sampling is not None:
         provenance['sampling'] = sampling
     out.mkdir(parents=True, exist_ok=True)
@@ -220,11 +306,9 @@ def main(argv=None):
         print((out / 'summary.json').read_text(), flush=True)
         return
 
-    import torch
-
     started = time.monotonic()
     records = []
-    model = tok = None
+    generate_turn = None
 
     def state(status, **extra):
         save_json(out / 'state.json', {'status': status, 'pid': os.getpid(),
@@ -246,13 +330,20 @@ def main(argv=None):
             if path.exists():
                 records.append(json.loads(path.read_text()))
                 continue
-            if model is None:
+            if generate_turn is None:
                 state('loading')
-                model, tok = load_model(config)
+                if step0:
+                    generate_turn = step0_generator(checkpoint, engine, config['evaluation'])
+                else:
+                    import torch
+
+                    model, tok = load_model(config)
+                    generate_turn = lambda history: generate(model, tok, history, config)
             state('running', task=row['id'])
-            torch.manual_seed(config['evaluation']['seed'])
+            if not step0:
+                torch.manual_seed(config['evaluation']['seed'])
             t0 = time.monotonic()
-            record = rollout(model, tok, row, config)
+            record = rollout(generate_turn, row, config)
             record['seconds'] = time.monotonic() - t0
             save_json(path, record)
             records.append(record)

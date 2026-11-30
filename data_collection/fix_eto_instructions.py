@@ -1,7 +1,7 @@
 """Run once to copy prepared ETO inputs with corrected Receiver instructions.
 
-Training and evaluation do not import this module. They read the saved JSONL
-files selected by their YAML. Existing sources and destinations are never edited.
+Step 0 preparation reuses fix_instruction directly. Existing sources and
+destinations are never edited by this command.
 """
 import argparse
 import copy
