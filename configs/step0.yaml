@@ -29,6 +29,15 @@ model:
     attention: sdpa
   receiver: ${model.sender}
 
+receiver_training:
+  seed: 0
+  epochs: 3
+  accumulation_steps: 8
+  learning_rate: 0.0001
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+
 evaluation:
   num_tasks: 140
   max_new_tokens: 512

@@ -275,6 +275,20 @@ uv run --frozen python -m unittest discover -s tests -p 'test_step0_data.py' -v
 
 前两条命令只生成数据，不运行模型；第二条会重置 140 个 `valid_seen` 游戏以读取初始观测，可能需要几分钟。同一路径不会覆盖已生成的输入。发送端的规则已经同步修正；后续用同一配置运行 `data_collection.gen_sender_messages --split eval`，在独立路径生成规则完整、上限 512 词元的规划。
 
+### Step 0 接收端低秩适配微调
+
+训练使用 `fit` 中的专家回应，以 `selection` 的回答词元负对数似然（NLL）选择检查点。每个训练样本只预测当前专家回应及其结束词元；之前的任务规则、动作和观测只作为输入。只更新低秩适配参数，不加载通信适配器。底模使用固定 revision 的本地缓存；不更换模型或自动下载权重。
+
+先检查输入，再在支持 CUDA 的训练环境中尝试两次参数更新。下面的输出目录必须是新目录；GB10 保留自己的 CUDA 环境，不要用 `uv sync` 覆盖。
+
+```bash
+uv run --no-sync python -m train.train_step0_receiver --check-inputs
+uv run --no-sync python -m train.train_step0_receiver --smoke \
+  --out-dir data/runs/step0/receiver_train/smoke_seed0
+```
+
+烟测包含两个训练回应和两个内部验证回应，跑一轮。产物包括 `run_manifest.json`、`metrics.jsonl`、`best_adapter/` 和合并后的 `receiver_step0_smoke/`；导出成功才写 `complete.json`。随后用下文的 SGLang 单题命令重载该目录，检查动作是否能解析、环境能否处理动作并把真实反馈传入下一轮。这两项检查都不用于估计任务成功率。正式训练只在烟测汇报后使用 `--full` 和新的输出目录，导出目录名为 `receiver_step0_frozen/`。
+
 ### Step 0 无通信评测（SGLang）
 
 评测进程不再加载模型权重，只用本地分词器生成输入词元 ID；SGLang 接收这些 ID，返回生成词元和停止原因。仍使用贪心解码、每轮 512 词元、每题 20 步，不传思考模式选项。每轮以首个完整 `Action:` 行、结束词元或预算到达为界，只把接受的助手文本和真实环境反馈加入对话。训练、发送端数据生成和历史诊断不切换引擎。
