@@ -34,6 +34,7 @@ receiver_training:
   epochs: 3
   accumulation_steps: 8
   learning_rate: 0.0001
+  warmup_ratio: 0.04
   lora_rank: 16
   lora_alpha: 32
   lora_dropout: 0.0

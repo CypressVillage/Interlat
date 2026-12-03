@@ -95,15 +95,19 @@ def encode_turn(tokenizer, example, max_positions):
     return full[:end], len(prefix)
 
 
-def token_nll_sum(model, encoded, device):
+def answer_logits(base, encoded, device):
     ids, start = encoded
     input_ids = torch.tensor([ids], device=device)
     # Standard Qwen2 + ordinary LoRA: adapter layers already live inside the backbone.
     # Project only answer-prediction positions to avoid allocating logits for the prompt.
-    base = model.get_base_model()
     hidden = base.model(input_ids=input_ids, use_cache=False).last_hidden_state
     logits = base.lm_head(hidden[0, start - 1:-1]).float()
-    return F.cross_entropy(logits, input_ids[0, start:], reduction='sum')
+    return logits, input_ids[0, start:]
+
+
+def token_nll_sum(model, encoded, device):
+    logits, targets = answer_logits(model.get_base_model(), encoded, device)
+    return F.cross_entropy(logits, targets, reduction='sum')
 
 
 def attach_lora(base, settings):
@@ -133,13 +137,25 @@ def validate(model, examples, tokenizer, device):
     return score, tokens
 
 
+def lr_for_update(update, total_updates, warmup_updates, peak_lr):
+    """Use a positive first update; the cosine endpoint is just after the final update."""
+    if update <= warmup_updates:
+        return peak_lr * update / warmup_updates
+    progress = (update - warmup_updates - 1) / max(1, total_updates - warmup_updates)
+    return peak_lr * 0.5 * (1 + math.cos(math.pi * progress))
+
+
 def fit(model, trainable, tokenizer, fit_examples, selection_examples, settings, device, out):
     optimizer = torch.optim.AdamW(trainable.values(), lr=settings['learning_rate'], weight_decay=0.0)
+    updates_per_epoch = math.ceil(len(fit_examples) / settings['accumulation_steps'])
+    total_updates = updates_per_epoch * settings['epochs']
+    warmup_updates = math.ceil(total_updates * settings['warmup_ratio'])
+    selection_steps = {(updates_per_epoch + 1) // 2, updates_per_epoch}
     probe = next(p for name, p in trainable.items() if '.lora_B.' in name)
     initial_probe = probe.detach().clone()
     checkpoint = out / 'best_adapter'
     rng = random.Random(settings['seed'])
-    best_score, best_epoch, update = math.inf, None, 0
+    best_score, best_epoch, best_update, update = math.inf, None, None, 0
     with (out / 'metrics.jsonl').open('x') as stream:
         def log(row):
             line = json.dumps(row, allow_nan=False)
@@ -152,7 +168,8 @@ def fit(model, trainable, tokenizer, fit_examples, selection_examples, settings,
             queue = list(fit_examples)
             rng.shuffle(queue)
             turns = iter(queue)
-            while group := list(islice(turns, settings['accumulation_steps'])):
+            for epoch_update in range(1, updates_per_epoch + 1):
+                group = list(islice(turns, settings['accumulation_steps']))
                 encoded = [encode_turn(tokenizer, ex, model.config.max_position_embeddings) for ex in group]
                 tokens = sum(len(ids) - start for ids, start in encoded)
                 optimizer.zero_grad(set_to_none=True)
@@ -165,24 +182,54 @@ def fit(model, trainable, tokenizer, fit_examples, selection_examples, settings,
                     total += value
                     (loss / tokens).backward()
                 torch.nn.utils.clip_grad_norm_(trainable.values(), 1.0, error_if_nonfinite=True)
+                lr = lr_for_update(update + 1, total_updates, warmup_updates, settings['learning_rate'])
+                for param_group in optimizer.param_groups:
+                    param_group['lr'] = lr
                 optimizer.step()
                 update += 1
                 if update == 1 and torch.equal(initial_probe, probe.detach()):
                     raise RuntimeError('LoRA probe did not change after the first optimizer update')
-                log({'phase': 'fit', 'epoch': epoch, 'update': update, 'answer_tokens': tokens, 'nll': total / tokens})
-            score, count = validate(model, selection_examples, tokenizer, device)
-            improved = score < best_score
-            if improved:
-                best_score, best_epoch = score, epoch
-                model.save_pretrained(checkpoint, save_embedding_layers=False)
-            log({'phase': 'selection', 'epoch': epoch, 'update': update, 'answer_tokens': count,
-                 'nll': score, 'saved_best': improved})
-    return {'best_epoch': best_epoch, 'best_selection_nll': best_score, 'optimizer_updates': update}
+                log({'phase': 'fit', 'epoch': epoch, 'update': update, 'learning_rate': lr,
+                     'answer_tokens': tokens, 'nll': total / tokens})
+                if epoch_update in selection_steps:
+                    score, count = validate(model, selection_examples, tokenizer, device)
+                    improved = score < best_score
+                    if improved:
+                        best_score, best_epoch, best_update = score, epoch, update
+                        model.save_pretrained(checkpoint, save_embedding_layers=False)
+                    log({'phase': 'selection', 'epoch': epoch, 'epoch_update': epoch_update,
+                         'update': update, 'answer_tokens': count, 'nll': score, 'saved_best': improved})
+                    model.train()
+    return {'best_epoch': best_epoch, 'best_update': best_update, 'best_selection_nll': best_score,
+            'optimizer_updates': update, 'warmup_updates': warmup_updates}
 
 
-def export_frozen(base, adapter_path, tokenizer, destination):
-    merged = PeftModel.from_pretrained(base, adapter_path, is_trainable=False).merge_and_unload(safe_merge=True)
+@torch.inference_mode()
+def answer_logprobs(base, encoded):
+    logits, _ = answer_logits(base, encoded, base.device)
+    return logits.log_softmax(dim=-1).cpu()
+
+
+def export_frozen(base, adapter_path, tokenizer, destination, examples):
+    if len(examples) < 2:
+        raise ValueError('merge verification requires two internal validation examples')
+    examples = examples[:2]
+    encoded = [encode_turn(tokenizer, ex, base.config.max_position_embeddings) for ex in examples]
+    model = PeftModel.from_pretrained(base, adapter_path, is_trainable=False).eval()
+    before = [answer_logprobs(model.get_base_model(), entry) for entry in encoded]
+    merged = model.merge_and_unload(safe_merge=True)
     merged.eval().requires_grad_(False)
+    checks = []
+    for (sample_id, turn, _), entry, reference in zip(examples, encoded, before):
+        after = answer_logprobs(merged, entry)
+        if after.shape != reference.shape:
+            raise RuntimeError(f'merge verification shape mismatch for {sample_id} turn {turn}')
+        error = (after - reference).abs()
+        maximum = error.max().item()
+        if not math.isfinite(maximum):
+            raise RuntimeError(f'nonfinite merge log-probability difference for {sample_id} turn {turn}')
+        checks.append({'id': sample_id, 'turn': turn, 'answer_tokens': error.shape[0],
+                       'max_abs_logprob_error': maximum, 'mean_abs_logprob_error': error.mean().item()})
     destination.mkdir(exist_ok=False)
     # This is a single, unwrapped model. Avoid HF's generic parallel unwrapping,
     # which imports DeepSpeed even though this trainer does not use it.
@@ -192,6 +239,9 @@ def export_frozen(base, adapter_path, tokenizer, destination):
     merged.generation_config.save_pretrained(destination)
     save_torch_model(merged, destination, metadata={'format': 'pt'}, shared_tensors_to_discard=merged._tied_weights_keys)
     tokenizer.save_pretrained(destination)
+    return {'scope': 'all vocabulary entries at answer prediction positions, including EOS',
+            'max_abs_logprob_error': max(row['max_abs_logprob_error'] for row in checks),
+            'samples': checks}
 
 
 def main(argv=None):
@@ -218,11 +268,15 @@ def main(argv=None):
     settings = dict(config['receiver_training'])
     if min(settings['epochs'], settings['accumulation_steps'], settings['lora_rank']) < 1:
         parser.error('epochs, accumulation steps and LoRA rank must be positive')
+    if not 0.03 <= settings['warmup_ratio'] <= 0.05:
+        parser.error('Step 0 warmup_ratio must be between 0.03 and 0.05')
     splits, files = load_splits(config)
     examples = {name: list(expert_turns(rows)) for name, rows in splits.items()}
     if not args.full:
         settings.update(epochs=1, accumulation_steps=1)
         examples = {n: smoke_turns(rows) for n, rows in splits.items()}
+    if len(examples['selection']) < 2:
+        parser.error('Step 0 requires at least two internal validation examples')
     hf = {'revision': revision, 'local_files_only': True}
     tokenizer = AutoTokenizer.from_pretrained(name, **hf)
     if args.check_inputs:
@@ -261,7 +315,8 @@ def main(argv=None):
     torch.cuda.empty_cache()
     # Reload the pristine base and merge only the adapter selected on internal validation.
     destination = out / ('receiver_step0_frozen' if args.full else 'receiver_step0_smoke')
-    export_frozen(load_base(), out / 'best_adapter', tokenizer, destination)
+    result['merge_verification'] = export_frozen(load_base(), out / 'best_adapter', tokenizer, destination,
+                                                 examples['selection'])
     result['merged_model'] = str(destination)
     write_json(out / 'complete.json', result)
 
