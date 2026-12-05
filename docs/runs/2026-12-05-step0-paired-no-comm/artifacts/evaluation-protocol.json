@@ -1,0 +1,26 @@
+{
+  "communication": "none",
+  "config_sha256": "e8b40921c0b781e947be7b1edd2ad846a7c84ae468063698e011dbb326d086d4",
+  "gpu": 0,
+  "image_digests": [
+    "127.0.0.1:48129/lmsysorg/sglang@sha256:febfb971c7352570fc445c466ebd6ffc9d896024958e544a60f2137fd85856b1"
+  ],
+  "image_id": "sha256:317b75ce527f3b6ee482e9437c753e98f4df6e6b17a335f8681af5d86a8a9de8",
+  "initial_token_ids_equal": true,
+  "input_sha256": "ffb557aa0e95f9dcb62d9df31d5049d026b315a6737820e4c4b2969796a2931e",
+  "max_new_tokens": 512,
+  "max_steps": 20,
+  "max_total_tokens": 32768,
+  "mem_fraction_static": 0.45,
+  "models": {
+    "base": "/home/share/latent/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct/snapshots/a09a35458c702b33eeacc393d103063234e8bc28",
+    "finetuned": "/home/zhaobocun/collab-zhaobc/latent-communication/code/data/runs/step0_a100_20261203/receiver_train/full_seed0/receiver_step0_frozen"
+  },
+  "repetition_penalty": 1.05,
+  "script_sha256": "baab8e47faaddf919fa124878a53272f273ff1b6ee3b9ee821050d311d4e9c4d",
+  "split": "valid_seen",
+  "tasks": 140,
+  "temperature": 0,
+  "top_k": 1,
+  "top_p": 1
+}

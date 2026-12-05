@@ -1,0 +1,47 @@
+data:
+  paths:
+    run_dir: data/runs/step0_a100_20261203
+  source:
+    alfworld_games: data/json_2.1.1
+    eto_path: data/eto/alfworld_sft.json
+  replay:
+    output_dir: ${data.paths.run_dir}/replay
+  successful:
+    output_dir: ${data.paths.run_dir}/successful_eto
+  receiver_prompt_mode: step0_no_comm
+  split:
+    output_dir: ${data.paths.run_dir}/prepared
+    seed: 42
+    selection_fraction: 0.05
+  eval_tasks:
+    output_path: ${data.paths.run_dir}/valid_seen.jsonl
+  collection:
+    batch_size: 8
+    max_new_tokens: 512
+    train_latents: ${data.paths.run_dir}/sender/train
+    eval_latents: ${data.paths.run_dir}/sender/valid_seen
+
+model:
+  sender:
+    name_or_path: Qwen/Qwen2.5-7B-Instruct
+    revision: a09a35458c702b33eeacc393d103063234e8bc28
+    dtype: bfloat16
+    attention: sdpa
+  receiver: ${model.sender}
+
+receiver_training:
+  seed: 0
+  epochs: 3
+  accumulation_steps: 8
+  learning_rate: 0.0001
+  warmup_ratio: 0.04
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+
+evaluation:
+  num_tasks: 140
+  max_new_tokens: 512
+  max_steps: 20
+  seed: 0
+  output_dir: ${data.paths.run_dir}/eval/no_comm_sglang

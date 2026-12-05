@@ -193,6 +193,8 @@ def fit(model, trainable, tokenizer, fit_examples, selection_examples, settings,
                      'answer_tokens': tokens, 'nll': total / tokens})
                 if epoch_update in selection_steps:
                     score, count = validate(model, selection_examples, tokenizer, device)
+                    # Keep each scheduled validation checkpoint, not only the latest best.
+                    model.save_pretrained(out / f'adapter_update_{update:06d}', save_embedding_layers=False)
                     improved = score < best_score
                     if improved:
                         best_score, best_epoch, best_update = score, epoch, update
@@ -252,11 +254,21 @@ def main(argv=None):
     mode.add_argument('--smoke', action='store_true', help='two fit turns, two selection turns, one epoch')
     mode.add_argument('--full', action='store_true', help='train all prepared fit turns; run only after the smoke report')
     parser.add_argument('--out-dir', type=Path, help='required and must be new for training')
+    parser.add_argument('--cuda-memory-limit-gib', type=float, default=0,
+                        help='optional allocator limit on a shared GPU; 0 leaves it unchanged')
     args = parser.parse_args(argv)
     if not args.check_inputs and (args.out_dir is None or args.out_dir.exists()):
         parser.error('training requires a new --out-dir')
     if not args.check_inputs and not torch.cuda.is_available():
         parser.error(f'CUDA-enabled PyTorch and a usable GPU are required (torch.version.cuda={torch.version.cuda})')
+    if not math.isfinite(args.cuda_memory_limit_gib) or args.cuda_memory_limit_gib < 0:
+        parser.error('CUDA memory limit must be finite and nonnegative')
+    if not args.check_inputs and args.cuda_memory_limit_gib:
+        _, total_memory = torch.cuda.mem_get_info()
+        fraction = args.cuda_memory_limit_gib * 2**30 / total_memory
+        if fraction > 1:
+            parser.error('CUDA memory limit exceeds device capacity')
+        torch.cuda.set_per_process_memory_fraction(fraction)
     config = load_config(args.config)
     if config['data'].get('receiver_prompt_mode') != STEP0_NO_COMM:
         parser.error('a Step 0 data config is required')
@@ -302,6 +314,7 @@ def main(argv=None):
     model, trainable = attach_lora(base, settings)
     write_json(out / 'run_manifest.json', {'mode': 'full' if args.full else 'smoke', 'settings': settings,
         'model': mc, 'device': torch.cuda.get_device_name(), 'torch_cuda': torch.version.cuda,
+        'cuda_memory_limit_gib': args.cuda_memory_limit_gib,
         'versions': {p: importlib.metadata.version(p)
                      for p in ('torch', 'transformers', 'peft', 'tokenizers', 'huggingface-hub', 'safetensors')},
         'data': files, 'config_sha256': sha256_file(args.config), 'source_sha256': sha256_file(__file__),

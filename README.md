@@ -289,7 +289,33 @@ uv run --no-sync python -m train.train_step0_receiver --smoke \
 
 烟测包含两个训练回应和两个内部验证回应，跑一轮。产物包括 `run_manifest.json`、`metrics.jsonl`、`best_adapter/` 和合并后的 `receiver_step0_smoke/`；导出成功才写 `complete.json`。随后用下文的 SGLang 单题命令重载该目录，检查动作是否能解析、环境能否处理动作并把真实反馈传入下一轮。这两项检查都不用于估计任务成功率。正式训练只在烟测汇报后使用 `--full` 和新的输出目录，导出目录名为 `receiver_step0_frozen/`。
 
-### Step 0 无通信评测（SGLang）
+### 2026-12-03 A100 全量微调准备
+
+**完成状态（12 月 4 日）**：3 轮、7,953 次更新及冻结导出已完成；内部验证最佳为第 5,302 步，NLL `0.29087453`。实际保存的合并模型在完整内部验证集上的 NLL 为 `0.29042364`，但逐词元数值不完全相等，尚未进行环境成功率评测或正式检查节点验收。详细结果、合并诊断和复核入口见 [本轮运行记录](docs/runs/2026-12-03-step0/README.md)。以下命令是复现说明，不要原路径重复执行覆盖产物。
+
+**任务评测更新（12 月 5 日）**：两组在同一批 `valid_seen` 140 题上完成无通信评测，未微调成功 54/140（38.57%），微调后成功 107/140（76.43%），提高 37.86 个百分点；均无执行异常。63 题由失败变成功、10 题由成功变失败。详见[同题评测记录](docs/runs/2026-12-05-step0-paired-no-comm/README.md)。这不是通信增益或未见任务结果，正式 Step 0 检查节点尚待明文规划对照与独立复核。
+
+本机运行配置为 `configs/step0_a100_20261203.yaml`，训练参数沿用导师 12 月 1 日确认的方案：固定版本的 `Qwen2.5-7B-Instruct`、低秩适配 rank 16 / alpha 32、种子 0、3 轮、每次更新累积 8 个专家回应、峰值学习率 `1e-4`、4% 预热和余弦衰减。每半轮及轮末计算完整内部验证集的回答词元 NLL，保存该次检查点，并按内部验证 NLL 保存最佳适配器。真实环境成功率不用于选择本轮检查点。
+
+原始 ETO 数据使用 `data/eto/alfworld_sft.json`（SHA-256：`9bc9720466cdbae9da26f60ab61ccdd34ae2d1e8c9f1b2ca5a1acb6606f66972`），在本机链接到 `/home/share/latent/alfworld/derived/eto-sft/alfworld_sft.json`。游戏数据为 `data/json_2.1.1/`，链接到本机 SSD 的 `/tmp/opencode/step0-a100-data/json_2.1.1/`：从共享目录的原始 ZIP 解压，仅复制 `train` 和 `valid_seen`，不提取或运行 `valid_unseen`。`ssd_data_manifest.json` 记录压缩包哈希和与中断重放逐游戏核对的结果；原始数据不改写。先完整重放，再保留环境判成功的原始轨迹，按游戏实例隔离划分训练与内部验证。重放结果不同于此前的 2,362 条成功轨迹，或划分不是 2,244 / 118 条时，应停止检查，不能直接沿用此前统计。
+
+```bash
+uv sync --frozen
+uv run --frozen python -m unittest discover -s tests -p 'test_step0_training.py' -v
+uv run --frozen python -m data_collection.replay_eto_trajectories --config configs/step0_a100_20261203.yaml
+uv run --frozen python -m data_collection.filter_successful_eto --config configs/step0_a100_20261203.yaml
+uv run --frozen python -m data_collection.gen_training_data --config configs/step0_a100_20261203.yaml
+CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false \
+  uv run --frozen python -u -m train.train_step0_receiver \
+  --config configs/step0_a100_20261203.yaml --full \
+  --out-dir data/runs/step0_a100_20261203/receiver_train/full_seed0 --cuda-memory-limit-gib 28
+```
+
+输出统一在 `data/runs/step0_a100_20261203/`（git 忽略）。数据来源、重放与切分哈希分别保存在对应目录的 manifest；实际启动流程还保存 `preflight.json` 和 `source_snapshot/`，用于核验当前本地修改。训练日志在 `receiver_train/full_seed0/metrics.jsonl`，最佳适配器为 `best_adapter/`，各次内部验证检查点为 `adapter_update_*/`。预计运行数小时至数十小时，实际取决于共享 GPU 与磁盘负载。仅训练、合并导出全部成功后才生成 `complete.json`；文件与命令的存在不表示训练已经完成。
+
+本轮不运行 `valid_unseen`、不改变提示词、不训练发送端或 Step 1 适配器。全量训练后的正式检查节点仍需完成 `valid_seen` 上无通信与明文规划配对评测、失败归因及 cenzh 独立复核；本机自动检查不代替该独立复核。
+
+### Step 0 无通信评测（SGLang）运行方式
 
 评测进程不再加载模型权重，只用本地分词器生成输入词元 ID；SGLang 接收这些 ID，返回生成词元和停止原因。仍使用贪心解码、每轮 512 词元、每题 20 步，不传思考模式选项。每轮以首个完整 `Action:` 行、结束词元或预算到达为界，只把接受的助手文本和真实环境反馈加入对话。训练、发送端数据生成和历史诊断不切换引擎。
 

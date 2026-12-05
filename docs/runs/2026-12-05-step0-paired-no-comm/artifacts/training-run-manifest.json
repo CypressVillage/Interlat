@@ -1,0 +1,45 @@
+{
+  "config_sha256": "e8b40921c0b781e947be7b1edd2ad846a7c84ae468063698e011dbb326d086d4",
+  "cuda_memory_limit_gib": 28.0,
+  "data": {
+    "/home/zhaobocun/collab-zhaobc/latent-communication/code/data/runs/step0_a100_20261203/prepared/fit.jsonl": "00d5c0580bb547f59c5d65641cff821df274ad9761205c84538f4a8025925303",
+    "/home/zhaobocun/collab-zhaobc/latent-communication/code/data/runs/step0_a100_20261203/prepared/game_file_split.json": "0906771f079c27e18cd4df632e012f963c5c58b2fbf028dd33120b65859a05fa",
+    "/home/zhaobocun/collab-zhaobc/latent-communication/code/data/runs/step0_a100_20261203/prepared/manifest.json": "6e3e26c73932709e307615884ffde52cf3aa6a4995afdd0347f352d670b0fe1f",
+    "/home/zhaobocun/collab-zhaobc/latent-communication/code/data/runs/step0_a100_20261203/prepared/selection.jsonl": "9993c37ea1de75f5e46afa2928828a3c1f9cac0462247082c73c884804c73a1c"
+  },
+  "device": "NVIDIA A100 80GB PCIe",
+  "examples": {
+    "fit": 21206,
+    "selection": 1046
+  },
+  "mode": "full",
+  "model": {
+    "attention": "sdpa",
+    "dtype": "bfloat16",
+    "name_or_path": "Qwen/Qwen2.5-7B-Instruct",
+    "revision": "a09a35458c702b33eeacc393d103063234e8bc28"
+  },
+  "objective": "current assistant answer including EOS; token-weighted CE/NLL",
+  "settings": {
+    "accumulation_steps": 8,
+    "epochs": 3,
+    "learning_rate": 0.0001,
+    "lora_alpha": 32,
+    "lora_dropout": 0.0,
+    "lora_rank": 16,
+    "seed": 0,
+    "warmup_ratio": 0.04
+  },
+  "smoke_ids": null,
+  "source_sha256": "17bb6d97f592d74dff35daff1b5308bb68859573038c6b49fe28794c9116dbc9",
+  "torch_cuda": "12.1",
+  "trainable_parameters": 40370176,
+  "versions": {
+    "huggingface-hub": "0.36.2",
+    "peft": "0.13.2",
+    "safetensors": "0.5.3",
+    "tokenizers": "0.20.3",
+    "torch": "2.4.1",
+    "transformers": "4.46.3"
+  }
+}

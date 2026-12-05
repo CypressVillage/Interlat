@@ -1,0 +1,9 @@
+{
+  "data/runs/step0_a100_20261203/eval/paired_no_comm_20261205_a02/base/config.json": "d1e9dfa9bfc81a253bc756af407f1940d8075aa431b351ef205655ddc199bdd6",
+  "data/runs/step0_a100_20261203/eval/paired_no_comm_20261205_a02/finetuned/config.json": "f7ed69174afca37a2d1815747140cdd7145c4ff440cedb80cac16838c111dda0",
+  "data/runs/step0_a100_20261203/eval/paired_no_comm_20261205_a02/paired_summary.json": "5815b92f171546dabf101c89f5fe2c95a0716e4f7d6bca48d56facb811434858",
+  "data/runs/step0_a100_20261203/eval/paired_no_comm_20261205_a02/protocol.json": "8c98c30ed8f94ce8ae20aa9ca845f76dc6c177f9a151e22e8755996f4df29515",
+  "data/runs/step0_a100_20261203/receiver_train/full_seed0/complete.json": "1d45c6853f7d8a3e3a6599f4fb2d505e55d30f3e56fad1107d2c8dddd16374a8",
+  "data/runs/step0_a100_20261203/receiver_train/full_seed0/export_diagnostics.json": "eb4535ba4fc12a7fd2247a767afbadc02c2c88f1a39c1d2b553eb71b0ac1896e",
+  "data/runs/step0_a100_20261203/receiver_train/full_seed0/run_manifest.json": "d00af80135bc90c712fd4edbf9e2992e5b50a6b22ce2aefde70b8be2b77c1030"
+}

@@ -1,0 +1,56 @@
+[
+  {
+    "answer_tokens": 38230,
+    "epoch": 1,
+    "epoch_update": 1326,
+    "nll": 0.36348126129800973,
+    "phase": "selection",
+    "saved_best": true,
+    "update": 1326
+  },
+  {
+    "answer_tokens": 38230,
+    "epoch": 1,
+    "epoch_update": 2651,
+    "nll": 0.32298572145065274,
+    "phase": "selection",
+    "saved_best": true,
+    "update": 2651
+  },
+  {
+    "answer_tokens": 38230,
+    "epoch": 2,
+    "epoch_update": 1326,
+    "nll": 0.3086644641215066,
+    "phase": "selection",
+    "saved_best": true,
+    "update": 3977
+  },
+  {
+    "answer_tokens": 38230,
+    "epoch": 2,
+    "epoch_update": 2651,
+    "nll": 0.2908745305320838,
+    "phase": "selection",
+    "saved_best": true,
+    "update": 5302
+  },
+  {
+    "answer_tokens": 38230,
+    "epoch": 3,
+    "epoch_update": 1326,
+    "nll": 0.3097053759050461,
+    "phase": "selection",
+    "saved_best": false,
+    "update": 6628
+  },
+  {
+    "answer_tokens": 38230,
+    "epoch": 3,
+    "epoch_update": 2651,
+    "nll": 0.3095032660374888,
+    "phase": "selection",
+    "saved_best": false,
+    "update": 7953
+  }
+]

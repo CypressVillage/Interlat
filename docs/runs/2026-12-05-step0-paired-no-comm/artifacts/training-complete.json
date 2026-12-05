@@ -1,0 +1,29 @@
+{
+  "best_epoch": 2,
+  "best_selection_nll": 0.2908745305320838,
+  "best_update": 5302,
+  "merge_verification": {
+    "max_abs_logprob_error": 0.6874990463256836,
+    "samples": [
+      {
+        "answer_tokens": 35,
+        "id": "alfworld_3",
+        "max_abs_logprob_error": 0.5625,
+        "mean_abs_logprob_error": 0.11045896261930466,
+        "turn": 2
+      },
+      {
+        "answer_tokens": 31,
+        "id": "alfworld_3",
+        "max_abs_logprob_error": 0.6874990463256836,
+        "mean_abs_logprob_error": 0.1035098060965538,
+        "turn": 4
+      }
+    ],
+    "scope": "all vocabulary entries at answer prediction positions, including EOS"
+  },
+  "merged_model": "/home/zhaobocun/collab-zhaobc/latent-communication/code/data/runs/step0_a100_20261203/receiver_train/full_seed0/receiver_step0_frozen",
+  "optimizer_updates": 7953,
+  "peak_cuda_allocated_bytes": 17939963904,
+  "warmup_updates": 319
+}
