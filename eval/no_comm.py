@@ -95,7 +95,7 @@ def placement_sample(rows, count, seed):
     return random.Random(seed).sample(candidates, count)
 
 
-def rollout(generate_turn, row, config):
+def rollout(generate_turn, row, config, plan=None):
     rec = {'id': row['id'], 'success': False, 'n_steps': 0, 'reason': None,
         'protocol': PROTOCOL, 'initial_messages': initial_history(row,
             light_goal_hint=config['evaluation'].get('light_goal_hint', False),
@@ -103,6 +103,8 @@ def rollout(generate_turn, row, config):
             placement_hint=config['evaluation'].get('placement_hint', False),
             step0=config['data'].get('receiver_prompt_mode') == STEP0_NO_COMM), 'turns': [],
         'actions': [], 'observations': [], 'admissible': [], 'outputs': []}
+    if plan is not None:
+        rec['initial_messages'][-1]['content'] += '\n\n' + plan
     history = list(rec['initial_messages'])
     env = None
     try:
@@ -188,11 +190,38 @@ def save_json(path, value):
     return digest
 
 
+def planning_controls(plan_file, rows, condition, seed):
+    from data_collection.prepare_information_asymmetry import FOOTER, HEADER, MODEL, REVISION, audit
+
+    payload = json.loads(plan_file.read_text())
+    items = payload['plans']
+    ids = [row['id'] for row in rows]
+    if (payload['model'] != MODEL or payload['revision'] != REVISION or payload['max_new_tokens'] != 512
+            or payload['do_sample'] or {item['id'] for item in items} != set(ids) or len(items) != len(ids)):
+        raise ValueError('Unexpected sender provenance or incomplete plan coverage')
+    plans = {}
+    for item in items:
+        result = audit(item['raw'], item['container'], item['ended_eos'])
+        if (not all(result[k] for k in ('four_steps', 'mentions_hint', 'ended_eos'))
+                or result['has_protocol_markers'] or item['text'] != HEADER + item['raw'] + FOOTER):
+            raise ValueError(f"Invalid sender plan: {item['id']}")
+        plans[item['id']] = item['text']
+    mapping = dict(zip(ids, ids))
+    if condition == 'mismatched':
+        shuffled = sorted(ids)
+        random.Random(seed).shuffle(shuffled)
+        mapping = dict(zip(shuffled, shuffled[1:] + shuffled[:1]))
+    return plans, mapping
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=CONFIG_PATH, help='diagnostic or Step 0 YAML')
     parser.add_argument('--receiver-checkpoint', type=Path, help='merged local Step 0 Receiver (required for inference)')
     parser.add_argument('--sglang-url', help='Step 0 SGLang server URL (default: http://127.0.0.1:31009)')
+    parser.add_argument('--sender-plans', type=Path, help='validated full Step 0 sender plans JSON')
+    parser.add_argument('--plan-condition', choices=('matched', 'mismatched'))
+    parser.add_argument('--mismatch-seed', type=int, default=42)
     parser.add_argument('--validate-only', action='store_true', help='validate Step 0 inputs without loading a model')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--limit', type=int, help='smoke only; requires a separate --out-dir')
@@ -223,6 +252,9 @@ def main(argv=None):
 
     config = load_config(args.config)
     step0 = config['data'].get('receiver_prompt_mode') == STEP0_NO_COMM
+    if bool(args.sender_plans) != bool(args.plan_condition) or (args.sender_plans is not None
+            and (not step0 or args.out_dir is None or args.limit is not None or args.validate_only)):
+        parser.error('plan controls require --sender-plans, --plan-condition, full Step 0 and --out-dir')
     if step0:
         if override:
             parser.error('Step 0 does not allow diagnostic prompt, decoding or sampling overrides')
@@ -245,6 +277,9 @@ def main(argv=None):
     if args.placement_hint:
         config['evaluation']['placement_hint'] = True
     rows = validate_step0_rows(config) if step0 else validate_rows(config)
+    plans, plan_mapping = ({}, {}) if args.sender_plans is None else planning_controls(
+        args.sender_plans, rows, args.plan_condition, args.mismatch_seed)
+    communication = args.plan_condition or 'no_comm'
     scope = 'full valid_seen'
     sampling = None
     if args.limit is not None:
@@ -275,15 +310,24 @@ def main(argv=None):
     validation_path = data_path.with_suffix('.manifest.json') if step0 else config['data']['validation_path']
     sources = SOURCES + ('data_collection/receiver_prompt.py', 'data_collection/fix_eto_instructions.py',
         'eval/sglang_backend.py') if step0 else SOURCES
+    if plans:
+        sources += ('data_collection/prepare_information_asymmetry.py',)
     packages = ('torch', 'transformers', 'tokenizers', 'huggingface-hub', 'numpy', 'alfworld', 'textworld')
     provenance = {'settings': config, 'ids': [row['id'] for row in rows],
         'scope': scope,
-        'protocol': PROTOCOL, 'communication': 'no_comm',
+        'protocol': PROTOCOL, 'communication': communication,
         'config_sha256': sha256_file(args.config),
         'data_sha256': sha256_file(data_path),
         'validation_sha256': sha256_file(validation_path),
         'code': {p: sha256_file(CODE_ROOT / p) for p in sources},
         'versions': {p: importlib.metadata.version(p) for p in packages + (('requests',) if step0 else ())}}
+    if plans:
+        import hashlib
+
+        mapping_bytes = json.dumps(plan_mapping, sort_keys=True, separators=(',', ':')).encode()
+        provenance['sender_plans'] = {'sha256': sha256_file(args.sender_plans),
+            'mapping': plan_mapping, 'mapping_sha256': hashlib.sha256(mapping_bytes).hexdigest(),
+            'mismatch_seed': args.mismatch_seed if args.plan_condition == 'mismatched' else None}
     if step0:
         checkpoint = Path(config['evaluation']['receiver_checkpoint_path'])
         engine = SGLangReceiver(args.sglang_url or 'http://127.0.0.1:31009', checkpoint,
@@ -317,7 +361,7 @@ def main(argv=None):
 
     def report():
         return {**summarize(records, rows), 'scope': provenance['scope'],
-            'communication': 'no_comm', 'elapsed_s': sum(r['seconds'] for r in records)}
+            'communication': communication, 'elapsed_s': sum(r['seconds'] for r in records)}
 
     def interrupted(signum, frame):
         raise KeyboardInterrupt('signal ' + str(signum))
@@ -343,7 +387,10 @@ def main(argv=None):
             if not step0:
                 torch.manual_seed(config['evaluation']['seed'])
             t0 = time.monotonic()
-            record = rollout(generate_turn, row, config)
+            source_id = plan_mapping.get(row['id'])
+            record = rollout(generate_turn, row, config, plans.get(source_id))
+            if source_id is not None:
+                record['plan_source_id'] = source_id
             record['seconds'] = time.monotonic() - t0
             save_json(path, record)
             records.append(record)
