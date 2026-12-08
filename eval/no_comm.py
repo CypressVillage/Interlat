@@ -202,7 +202,8 @@ def planning_controls(plan_file, rows, condition, seed):
     plans = {}
     for item in items:
         result = audit(item['raw'], item['container'], item['ended_eos'])
-        if (not all(result[k] for k in ('four_steps', 'mentions_hint', 'ended_eos'))
+        # Ignoring a supplied hint is part of sender behavior, not a reason to drop a game.
+        if (not all(result[k] for k in ('four_steps', 'ended_eos'))
                 or result['has_protocol_markers'] or item['text'] != HEADER + item['raw'] + FOOTER):
             raise ValueError(f"Invalid sender plan: {item['id']}")
         plans[item['id']] = item['text']
