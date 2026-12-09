@@ -1,10 +1,12 @@
 """Evaluate a frozen Receiver without a Sender or plan."""
 import argparse
+import hashlib
 import importlib.metadata
 import json
 import os
 from pathlib import Path
 import random
+import re
 import signal
 import time
 
@@ -31,6 +33,7 @@ PLACEMENT_HINT = ('For a placement action, output `put {obj} in/on {recep}`. '
     'Write `in/on` exactly as shown, including the slash; do not replace it with just `in` or `on`.')
 PLACEMENT_TASKS = {'pick_and_place_simple', 'pick_clean_then_place_in_recep',
     'pick_cool_then_place_in_recep', 'pick_heat_then_place_in_recep', 'pick_two_obj_and_place'}
+CONTAINER_HINT = 'The {container} holds at least one instance of the target object type.'
 
 
 def validate_step0_rows(config):
@@ -190,6 +193,36 @@ def save_json(path, value):
     return digest
 
 
+def advice_mapping(ids, condition, seed):
+    if condition == 'mismatched':
+        shuffled = sorted(ids)
+        random.Random(seed).shuffle(shuffled)
+        return dict(zip(shuffled, shuffled[1:] + shuffled[:1]))
+    return {key: key for key in ids}
+
+
+def mapping_sha256(mapping):
+    return hashlib.sha256(json.dumps(mapping, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def container_controls(input_file, rows, condition, seed):
+    items = [json.loads(line) for line in input_file.read_text().splitlines()]
+    by_id = {item['id']: item for item in items}
+    ids = [row['id'] for row in rows]
+    if len(items) != len(ids) or set(by_id) != set(ids):
+        raise ValueError('Expected one archived container input for each valid_seen game')
+    hints = {}
+    for row in rows:
+        item = by_id[row['id']]
+        container = item['container']
+        if (item['game_sha256'] != row['game_sha256'] or item['family'] != task_type(row)
+                or not re.fullmatch(r'[a-z]+ [1-9][0-9]*', container)
+                or container not in item['eligible_containers']):
+            raise ValueError(f"Invalid archived container input: {row['id']}")
+        hints[row['id']] = CONTAINER_HINT.format(container=container)
+    return hints, advice_mapping(ids, condition, seed)
+
+
 def planning_controls(plan_file, rows, condition, seed):
     from data_collection.prepare_information_asymmetry import FOOTER, HEADER, MODEL, REVISION, audit
 
@@ -207,12 +240,7 @@ def planning_controls(plan_file, rows, condition, seed):
                 or result['has_protocol_markers'] or item['text'] != HEADER + item['raw'] + FOOTER):
             raise ValueError(f"Invalid sender plan: {item['id']}")
         plans[item['id']] = item['text']
-    mapping = dict(zip(ids, ids))
-    if condition == 'mismatched':
-        shuffled = sorted(ids)
-        random.Random(seed).shuffle(shuffled)
-        mapping = dict(zip(shuffled, shuffled[1:] + shuffled[:1]))
-    return plans, mapping
+    return plans, advice_mapping(ids, condition, seed)
 
 
 def main(argv=None):
@@ -220,7 +248,9 @@ def main(argv=None):
     parser.add_argument('--config', type=Path, default=CONFIG_PATH, help='diagnostic or Step 0 YAML')
     parser.add_argument('--receiver-checkpoint', type=Path, help='merged local Step 0 Receiver (required for inference)')
     parser.add_argument('--sglang-url', help='Step 0 SGLang server URL (default: http://127.0.0.1:31009)')
-    parser.add_argument('--sender-plans', type=Path, help='validated full Step 0 sender plans JSON')
+    advice = parser.add_mutually_exclusive_group()
+    advice.add_argument('--sender-plans', type=Path, help='validated full Step 0 sender plans JSON')
+    advice.add_argument('--container-inputs', type=Path, help='archived Step 0 sender inputs JSONL for one-sentence container hints')
     parser.add_argument('--plan-condition', choices=('matched', 'mismatched'))
     parser.add_argument('--mismatch-seed', type=int, default=42)
     parser.add_argument('--validate-only', action='store_true', help='validate Step 0 inputs without loading a model')
@@ -253,9 +283,10 @@ def main(argv=None):
 
     config = load_config(args.config)
     step0 = config['data'].get('receiver_prompt_mode') == STEP0_NO_COMM
-    if bool(args.sender_plans) != bool(args.plan_condition) or (args.sender_plans is not None
+    advice_file = args.sender_plans or args.container_inputs
+    if bool(advice_file) != bool(args.plan_condition) or (advice_file is not None
             and (not step0 or args.out_dir is None or args.limit is not None or args.validate_only)):
-        parser.error('plan controls require --sender-plans, --plan-condition, full Step 0 and --out-dir')
+        parser.error('advice controls require an advice file, --plan-condition, full Step 0 and --out-dir')
     if step0:
         if override:
             parser.error('Step 0 does not allow diagnostic prompt, decoding or sampling overrides')
@@ -278,9 +309,13 @@ def main(argv=None):
     if args.placement_hint:
         config['evaluation']['placement_hint'] = True
     rows = validate_step0_rows(config) if step0 else validate_rows(config)
-    plans, plan_mapping = ({}, {}) if args.sender_plans is None else planning_controls(
-        args.sender_plans, rows, args.plan_condition, args.mismatch_seed)
+    plans, plan_mapping = {}, {}
     communication = args.plan_condition or 'no_comm'
+    if args.container_inputs is not None:
+        plans, plan_mapping = container_controls(advice_file, rows, args.plan_condition, args.mismatch_seed)
+        communication = 'container_' + communication
+    elif args.sender_plans is not None:
+        plans, plan_mapping = planning_controls(advice_file, rows, args.plan_condition, args.mismatch_seed)
     scope = 'full valid_seen'
     sampling = None
     if args.limit is not None:
@@ -311,7 +346,7 @@ def main(argv=None):
     validation_path = data_path.with_suffix('.manifest.json') if step0 else config['data']['validation_path']
     sources = SOURCES + ('data_collection/receiver_prompt.py', 'data_collection/fix_eto_instructions.py',
         'eval/sglang_backend.py') if step0 else SOURCES
-    if plans:
+    if args.sender_plans is not None:
         sources += ('data_collection/prepare_information_asymmetry.py',)
     packages = ('torch', 'transformers', 'tokenizers', 'huggingface-hub', 'numpy', 'alfworld', 'textworld')
     provenance = {'settings': config, 'ids': [row['id'] for row in rows],
@@ -322,13 +357,13 @@ def main(argv=None):
         'validation_sha256': sha256_file(validation_path),
         'code': {p: sha256_file(CODE_ROOT / p) for p in sources},
         'versions': {p: importlib.metadata.version(p) for p in packages + (('requests',) if step0 else ())}}
-    if plans:
-        import hashlib
-
-        mapping_bytes = json.dumps(plan_mapping, sort_keys=True, separators=(',', ':')).encode()
-        provenance['sender_plans'] = {'sha256': sha256_file(args.sender_plans),
-            'mapping': plan_mapping, 'mapping_sha256': hashlib.sha256(mapping_bytes).hexdigest(),
+    if advice_file is not None:
+        key = 'container_hints' if args.container_inputs is not None else 'sender_plans'
+        provenance[key] = {'sha256': sha256_file(advice_file),
+            'mapping': plan_mapping, 'mapping_sha256': mapping_sha256(plan_mapping),
             'mismatch_seed': args.mismatch_seed if args.plan_condition == 'mismatched' else None}
+        if args.container_inputs is not None:
+            provenance[key]['template'] = CONTAINER_HINT
     if step0:
         checkpoint = Path(config['evaluation']['receiver_checkpoint_path'])
         engine = SGLangReceiver(args.sglang_url or 'http://127.0.0.1:31009', checkpoint,
@@ -391,7 +426,7 @@ def main(argv=None):
             source_id = plan_mapping.get(row['id'])
             record = rollout(generate_turn, row, config, plans.get(source_id))
             if source_id is not None:
-                record['plan_source_id'] = source_id
+                record['hint_source_id' if args.container_inputs is not None else 'plan_source_id'] = source_id
             record['seconds'] = time.monotonic() - t0
             save_json(path, record)
             records.append(record)

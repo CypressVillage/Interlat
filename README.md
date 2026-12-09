@@ -341,6 +341,20 @@ uv run --no-sync python -m eval.no_comm --config configs/step0.yaml \
 
 服务地址不同时传 `--sglang-url`。全量评测去掉 `--limit` 和 `--out-dir`，默认写入 `data/runs/step0/eval/no_comm_sglang/`。输出配置记录 SGLang 版本、服务设置和 checkpoint 元数据哈希；不得与旧引擎结果续跑混用。服务请求失败会中断运行，不把该题记成模型失败；修复服务后可用相同配置续跑。`--validate-only` 不需要启动服务。
 
+### Step 0 纯容器名称对照（GB10）
+
+沿用实验 A 的 `valid_seen` 140 题、容器清单、错配映射、原始 7B 和第 5,302 步微调 7B。只在首轮用户消息末尾附一句 `The {container} holds at least one instance of the target object type.`，不调用发送端，不附规划步骤。两套接收端各跑匹配和错配两组，共 560 回合；不重跑无通信和四阶段规划。依赖原实验保存在本机的 `sender_inputs.jsonl`、`full_plans.json` 和 `receiver_full/`，以及相同的本地模型与 SGLang 镜像。运行预计数小时，取决于共享 GPU 负载。
+
+```bash
+OUT=data/runs/container_only_local_20261208/receiver_full
+uv run --no-sync python -u -m eval.run_information_asymmetry_local \
+  --container-inputs data/runs/information_asymmetry_local_20261207/sender_inputs.jsonl \
+  --port 31131 --out "$OUT"
+uv run --no-sync python -m eval.compare_container_hints "$OUT"
+```
+
+每组保存运行配置、逐题记录和完成标记。汇总脚本仅接受完整运行，核验旧基线、四组新评测的初始提示与评测设置，再输出 `verified_comparison.json`，包含四列总成功率、六类任务分组和同题成败变化。输出目录不入 Git。不运行或读取 `valid_unseen`。
+
 ## Qwen3.5-9B 纯文本通信诊断
 
 `configs/qwen35_text_eto_v2_20261119.yaml` 和 `eval/eval_text_communication.py`
