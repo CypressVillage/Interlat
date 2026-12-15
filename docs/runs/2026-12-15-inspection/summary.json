@@ -1,0 +1,32 @@
+{
+  "log_tokens": {
+    "mean": 823.87,
+    "median": 709.5,
+    "p90": 1436
+  },
+  "log_bytes": {
+    "mean": 2427.99,
+    "median": 2081.0,
+    "p90": 4302
+  },
+  "log_gzip": {
+    "mean": 502.31,
+    "median": 483.0,
+    "p90": 728
+  },
+  "inventory_tokens": {
+    "mean": 214.09,
+    "median": 186.0,
+    "p90": 329
+  },
+  "inventory_bytes": {
+    "mean": 484.14,
+    "median": 442.5,
+    "p90": 730
+  },
+  "inventory_gzip": {
+    "mean": 242.54,
+    "median": 229.5,
+    "p90": 336
+  }
+}

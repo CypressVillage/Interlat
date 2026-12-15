@@ -1,0 +1,5 @@
+Summarize the prior room inspection below for someone who may need any of the observed items later. Use at most {limit} tokens. Preserve as many accurate item-to-location associations as possible, keeping names and numbers. Use compact plain text only. Omit empty locations and travel details. Do not invent facts, infer a task, or propose actions.
+
+Prior room inspection log:
+{log}
+End of room inspection log.
