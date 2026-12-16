@@ -341,6 +341,10 @@ uv run --no-sync python -m eval.no_comm --config configs/step0.yaml \
 
 服务地址不同时传 `--sglang-url`。全量评测去掉 `--limit` 和 `--out-dir`，默认写入 `data/runs/step0/eval/no_comm_sglang/`。输出配置记录 SGLang 版本、服务设置和 checkpoint 元数据哈希；不得与旧引擎结果续跑混用。服务请求失败会中断运行，不把该题记成模型失败；修复服务后可用相同配置续跑。`--validate-only` 不需要启动服务。
 
+### Step 0 全房间巡检与盲摘要（GB10）
+
+[巡检实验运行记录](docs/runs/2026-12-15-inspection/README.md)包含数据重建、评测命令、源码校验和环境回放。20 题抽查约 2 小时 21 分，140 题全量约 15 小时 14 分。原始运行记录位于 `data/runs/room_inspection_local_20261215/`。
+
 ### Step 0 纯容器名称对照（GB10）
 
 沿用实验 A 的 `valid_seen` 140 题、容器清单、错配映射、原始 7B 和第 5,302 步微调 7B。只在首轮用户消息末尾附一句 `The {container} holds at least one instance of the target object type.`，不调用发送端，不附规划步骤。两套接收端各跑匹配和错配两组，共 560 回合；不重跑无通信和四阶段规划。依赖原实验保存在本机的 `sender_inputs.jsonl`、`full_plans.json` 和 `receiver_full/`，以及相同的本地模型与 SGLang 镜像。运行预计数小时，取决于共享 GPU 负载。

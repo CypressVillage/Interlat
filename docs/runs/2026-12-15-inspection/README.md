@@ -1,6 +1,15 @@
-# ALFWorld：任务前巡检数据复核
+# ALFWorld：全房间巡检与盲摘要
 
-从 Interlat 仓库根目录执行，环境见 `ENVIRONMENT.md`。`--games` 指向包含 `valid_seen/` 的数据根目录。只需 Qwen2.5-7B-Instruct 的分词器，无需加载模型权重。固定评测输入在协作仓库的 `latent-communication/repro/room-inspection/rooms.jsonl`，可用下列命令独立重建并核对。
+## GB10 评测与复核
+
+- [复现说明](reproduction.md)：环境、固定输入、抽查与全量命令、计时方法。
+- [20 题抽查](pilot-report.md) · [140 题全量独立复核](validity-review.md)
+- [原始运行源码指纹](source.sha256) · [迁移输入路径后的源码指纹](source-current.sha256)
+- [数据与统计文件说明](data.md) · [输入和结果校验清单](manifest.sha256)
+
+## 任务前巡检数据重建
+
+从 Interlat 仓库根目录执行，环境见 `ENVIRONMENT.md`。`--games` 指向包含 `valid_seen/` 的数据根目录。只需 Qwen2.5-7B-Instruct 的分词器，无需加载模型权重。发送端、接收端和审计脚本均读取 `outputs/inspection/rooms.jsonl`。缺少输入时用以下命令重建并核对。
 
 ```bash
 uv run python -m data_collection.inspect_rooms --games data/json_2.1.1 --output outputs/inspection
