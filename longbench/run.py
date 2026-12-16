@@ -1,11 +1,14 @@
 """Prepare an immutable sample, then stream anonymous requests to one offline worker."""
 import argparse
+from datetime import datetime
 import fcntl
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess as sp
 import time
@@ -159,26 +162,89 @@ def jobs(sample):
             yield pos, entry, role, ROOT / 'records' / f'{pos:03d}-{role}.json'
 
 
-def run(tok, rows, sample):
+def comment_id(url):
+    issue = 'https://github.com/wang-xijun/collab-zhaobc/issues/1'
+    match = re.fullmatch(re.escape(issue) + r'#issuecomment-([1-9][0-9]*)', url or '')
+    check(match, 'Require published Issue #1 smoke comment URL')
+    return match[1]
+
+
+def receipt(url):
+    path = ROOT / f'comment-{comment_id(url)}.json'
+    result = read(path)
+    check(sha(path) == read(path.with_suffix('.sha256')) and result['url'] == url
+          and result['author'] == 'cypressvillage' and result['verified'] is True
+          and result['manifest'] == sha(ROOT / 'manifest.json')
+          and result['audit'] == sha(ROOT / 'smoke' / 'audit.json')
+          and result['verifier'] == sha(CODE / 'run.py')
+          and re.fullmatch('[0-9a-f]{64}', result['body_sha256']), 'Comment receipt mismatch')
+    return result
+
+
+def confirm_comment(url, token):
+    import requests
+    cid = comment_id(url)
+    check(token, 'Need read access to private Issue via GH_TOKEN or GITHUB_TOKEN')
+    api = 'https://api.github.com/repos/wang-xijun/collab-zhaobc/issues/'
+    with requests.get(api+'comments/'+cid, headers={'Authorization': 'Bearer '+token},
+                      timeout=20, allow_redirects=False) as response:
+        check(response.status_code == 200, f'GitHub status {response.status_code}')
+        comment = response.json()
+    stamp = datetime.fromisoformat(comment['created_at'].replace('Z', '+00:00')).timestamp()
+    last = max(read(p)['finished'] for p in (ROOT / 'records').glob('00?-*.json'))
+    check(comment['html_url'] == url and comment['issue_url'] == api+'1'
+          and comment['user']['login'].lower() == 'cypressvillage' and stamp >= int(last), 'Comment provenance')
+    text = re.sub(r'\s+', '', comment['body'].lower())
+    check('hotpotqa' in text and '10题' in text and '抽查' in text and '完成' in text
+          and re.search(r'(原文|输入).{0,15}(无|未|没有)截断', text) and '无解析异常' in text
+          and not re.search(r'未完成|未通过|失败|暂停', text), 'Not a completed HotpotQA smoke update')
+    result = dict(url=url, created_at=comment['created_at'], author=comment['user']['login'].lower(),
+                  body_sha256=hashlib.sha256(comment['body'].encode()).hexdigest(), verified=True,
+                  audit=sha(ROOT / 'smoke' / 'audit.json'), manifest=sha(ROOT / 'manifest.json'),
+                  verifier=sha(CODE / 'run.py'))
+    path = ROOT / f'comment-{cid}.json'
+    save(path, result)
+    save(path.with_suffix('.sha256'), sha(path))
+    print('Verified', path, sha(path))
+
+
+def run(tok, rows, sample, url=None):
+    from longbench.audit import audit, validate_sample, verify_existing
+
     (ROOT / 'records').mkdir(exist_ok=True)
     sources = [CODE / 'run.py', CODE / 'worker.py', CODE / 'protocol.json', Path('uv.lock'),
                Path('data_collection/inspection_sender.py'), Path('data_collection/inspection_sender_worker.py')]
     identity = dict(manifest=sha(ROOT / 'manifest.json'), sources={str(p): sha(p) for p in sources})
-    save(ROOT / 'identity.json', identity)
+    if not (ROOT / 'identity.json').exists():
+        save(ROOT / 'identity.json', identity)
+    validate_sample(rows)
     pending = []
+    summaries = {}
     for job in jobs(sample):
         path = job[-1]
         staged = path.with_suffix('.pending')
-        if staged.exists() and not path.exists():
-            save(path.with_suffix('.sha256'), sha(staged))
-            staged.replace(path)
-        if path.exists():
+        check(not (staged.exists() and path.exists()), f'Conflicting record {path}')
+        candidate = staged if staged.exists() else path
+        if candidate.exists():
+            check(not pending, 'Non-contiguous checkpoint')
+            verify_existing(tok, rows, job, read(candidate), summaries)
+            if candidate == staged:
+                save(path.with_suffix('.sha256'), sha(staged))
+                staged.replace(path)
             check(sha(path) == read(path.with_suffix('.sha256')), f'Damaged: {path}')
         else:
+            check(not path.with_suffix('.sha256').exists(), f'Missing record {path}')
             pending.append(job)
+    confirmation = None
+    if len(sample) == 100:
+        check((ROOT / 'smoke' / 'audit.json').is_file(), 'Missing smoke audit')
+        audit('smoke', require_pass=True)
+        confirmation = receipt(url)
     print('pending', len(pending), flush=True)
     if not pending:
         return
+    check(not sp.check_output(['git', 'status', '--short', '--', 'longbench', *map(str, sources)]),
+          'Commit the exact inference and audit sources before running')
     check(monitor() > 32 * 1024**2, 'Insufficient free memory')
     for name, value in (WEIGHTS | METADATA).items():
         check(sha(SNAPSHOT / name) == value, name)
@@ -187,9 +253,12 @@ def run(tok, rows, sample):
     folder.mkdir(parents=True)
     cmd = command()
     save(folder / 'run.json', dict(start=time.time(), command=cmd, count=len(sample), identity=identity,
+                                   confirmation=confirmation, audit_sha256=sha(CODE / 'audit.py'),
                                    commit=sp.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
                                    status=sp.check_output(['git', 'status', '--short'], text=True)))
-    with (folder / 'worker.log').open('wb') as log, sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=log) as proc:
+    env = {k: v for k, v in os.environ.items() if k not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+    with (folder / 'worker.log').open('wb') as log, sp.Popen(
+            cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=log, env=env) as proc:
         try:
             save(folder / 'loaded.json', receive(proc, log))
             for pos, entry, role, path in pending:
@@ -226,18 +295,23 @@ def run(tok, rows, sample):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('mode', choices=['prepare', 'smoke', 'full'])
+    parser.add_argument('mode', choices=['prepare', 'smoke', 'verify-comment', 'full'])
     parser.add_argument('--issue-comment-url')
     args = parser.parse_args()
-    if args.mode == 'full':
-        check((args.issue_comment_url or '').startswith('https://github.com/wang-xijun/collab-zhaobc/issues/1#issuecomment-')
-              and (ROOT / 'smoke' / 'audit.json').exists(), 'Require smoke audit and published status')
+    gh = os.environ.pop('GH_TOKEN', None)
+    github = os.environ.pop('GITHUB_TOKEN', None)
     with (ROOT / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.mode == 'verify-comment':
+            from longbench.audit import audit
+            audit('smoke', require_pass=True)
+            confirm_comment(args.issue_comment_url, gh or github)
+            return
+        del gh, github
         tok = AutoTokenizer.from_pretrained(SNAPSHOT, local_files_only=True)
         rows, sample = prepare(tok)
         if args.mode != 'prepare':
-            run(tok, rows, sample[:10] if args.mode == 'smoke' else sample)
+            run(tok, rows, sample[:10] if args.mode == 'smoke' else sample, args.issue_comment_url)
 
 
 if __name__ == '__main__':
