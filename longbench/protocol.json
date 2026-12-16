@@ -1,0 +1,15 @@
+{
+  "dataset": "THUDM/LongBench",
+  "revision": "5e628be450b7e67fb7ae6e201bd6d8f7056f7672",
+  "archive": "cb45b11a4133c6bc1d6a44b0f8e701335ff1e543195db1103472e575857f7f64",
+  "member": "data/hotpotqa.jsonl",
+  "seed": 42,
+  "sender": "Write a concise English factual summary of the passages below in at most {limit} tokens. Preserve key entities, relationships, events, dates, places and numbers. Output only the summary.\n\n{context}",
+  "prefix": "The following passages may be useful.\n{message}\n\n",
+  "receiver": "Answer the question. Only give me the short answer and do not output any other words.\n\nQuestion: {question}\nAnswer:",
+  "answer_budget": 32,
+  "summary_budgets": [32, 128],
+  "decode": "greedy raw argmax; stop at EOS or budget; remove terminal EOS and strip surrounding whitespace for scoring only",
+  "eos": [151645, 151643],
+  "context_window": 32768
+}
