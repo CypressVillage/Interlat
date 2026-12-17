@@ -59,3 +59,17 @@ uv run --no-sync python -m longbench.audit smoke
 "$NODE" "$HEAVY" wait 'LongBench HotpotQA postflight'
 "$NODE" "$HEAVY" claim "$TICKET" -- uv run --no-sync python -m longbench.postflight /tmp/opencode/lb-official /tmp/opencode/hp-official
 ```
+
+## 2026-12-17 本地完成记录（北京时间）
+
+抽查 `e63a7a2ec6484b6c99755741ef8d552e` 运行 515.64 秒，全部 70 条复用。首次全量启动预检因 `check_smoke.py` 尚未提交而停止，见 `errors.jsonl`；当时尚未进入模型推理。提交后 `690913d7685e4a20ac0994189f816c1b` 从 09:29:57 到 10:29:18 用时 3,561.01 秒，新增 630 条。两次共 4,076.64 秒，不含两次间隔与外部复核。704 次资源采样中最低可用统一内存 34.39 GiB、最高温度 79°C；PyTorch 峰值分配 17.55 GiB、保留 25.73 GiB。按抽样位置从零计，036、037 的 128 词元生成耗时分别为 34.35、34.60 秒，明显高于该组中位数 14.97 秒；前向与解码均变慢，未确认原因，保留原数据。
+
+`c70a6b5` 的复核脚本核对了全部 700 条实际输入，官方函数复算 500 条分数一致。五组按 G0 至 G4 的 F1（百分制）分别为 23.24、57.52、21.55、29.17、31.19；EM 命中 14、45、16、20、21 题。各组达到 32 词元且未出现结束符的回答为 1、5、19、11、9 条；错配另有 3 条恰在第 32 个编号结束。无空回答，保留全部输出评分。32 词元摘要 100 条达到上限；128 词元摘要 99 条达到上限，位置 031 在第 122 个编号结束。
+
+| 本地文件 | SHA-256 |
+|---|---|
+| `smoke/audit.json` | `204086a0b29ff3df1bbfb4d295ca16ee240bdc0719d31cdfb572004544e2a929` |
+| `full/scores.json` | `fc6513fab5949926dbb1a74179d6fadf5ca6058b88f849a878fa3ac9d060fdff` |
+| `full/tables.json` | `dedb867b12a4902c4e9223762c97e0cfc1f77033b373a90cbd620d6d8b626a9a` |
+| `full/audit.json` | `43fc3603cc645ee918551fb3e1cd8c549f9f80b9b6feef54c9f17e874bcf6903` |
+| `full/postflight.json` | `b9893b25cb6287a988dc05a92476c39ae15a0c5cd97a0735724bd054ed233f6b` |
