@@ -1,5 +1,7 @@
 # LongBench v1 HotpotQA：长私有证据问答摸底
 
+之后按用户要求补做的 [1,024 词元回答与 256 词元盲摘要诊断](diagnostic.md) 使用独立目录，本文仍对应原 32 词元回答实验。
+
 只做推理。以 `code/` 为工作目录。从 `origin/step1` 的 `773f551` 开出 `pilot/longbench-hotpotqa`。抽查推理 `46fedec`，其余 90 题 `468199e`；两次的 `worker.py`、`protocol.json`、提示构建和逐请求生成函数完全一致。GB10 上原始记录目录为 `/home/zhaobc/prjs/collab-zhaobc/latent-communication/code/data/runs/longbench_v1/`，以下记为 `$R`。目录受 git 忽略；请用空目录复现，保留已有运行。本地已有记录时相同命令只补齐缺失请求，指纹不符则停止。
 
 ## 输入与协议
