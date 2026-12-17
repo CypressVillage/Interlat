@@ -208,7 +208,23 @@ def confirm_comment(url, token):
     print('Verified', path, sha(path))
 
 
-def run(tok, rows, sample, url=None):
+def user_confirmation(path):
+    """Explicit first-party statement, never represented as a GitHub API receipt."""
+    record = read(path)
+    check(record['source'] == 'user_confirmation' and record['api_verified'] is False
+          and record['comment_url'] is None and record['user'] == 'CypressVillage'
+          and record['issue'] == 'https://github.com/wang-xijun/collab-zhaobc/issues/1'
+          and record['published_by_user'] is True and record['statement'].strip()
+          and record['audit'] == sha(ROOT / 'smoke/audit.json')
+          and record['manifest'] == sha(ROOT / 'manifest.json'), 'Invalid manual confirmation')
+    confirmed = datetime.fromisoformat(record['confirmed_at'])
+    last = max(read(p)['finished'] for p in (ROOT / 'records').glob('00?-*.json'))
+    check(confirmed.tzinfo and last < confirmed.timestamp() <= time.time(), 'Confirmation time')
+    save(ROOT / 'user-confirmation.sha256', sha(path))
+    return dict(record, record_sha256=sha(path))
+
+
+def run(tok, rows, sample, url=None, manual=None):
     from longbench.audit import audit, validate_sample, verify_existing
 
     (ROOT / 'records').mkdir(exist_ok=True)
@@ -239,7 +255,8 @@ def run(tok, rows, sample, url=None):
     if len(sample) == 100:
         check((ROOT / 'smoke' / 'audit.json').is_file(), 'Missing smoke audit')
         audit('smoke', require_pass=True)
-        confirmation = receipt(url)
+        check(bool(manual) != bool(url), 'Specify exactly one handoff source')
+        confirmation = user_confirmation(manual) if manual else receipt(url)
     print('pending', len(pending), flush=True)
     if not pending:
         return
@@ -296,7 +313,9 @@ def run(tok, rows, sample, url=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('mode', choices=['prepare', 'smoke', 'verify-comment', 'full'])
-    parser.add_argument('--issue-comment-url')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--issue-comment-url')
+    source.add_argument('--user-confirmation', type=Path)
     args = parser.parse_args()
     gh = os.environ.pop('GH_TOKEN', None)
     github = os.environ.pop('GITHUB_TOKEN', None)
@@ -311,7 +330,8 @@ def main():
         tok = AutoTokenizer.from_pretrained(SNAPSHOT, local_files_only=True)
         rows, sample = prepare(tok)
         if args.mode != 'prepare':
-            run(tok, rows, sample[:10] if args.mode == 'smoke' else sample, args.issue_comment_url)
+            run(tok, rows, sample[:10] if args.mode == 'smoke' else sample, args.issue_comment_url,
+                args.user_confirmation)
 
 
 if __name__ == '__main__':
