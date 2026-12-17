@@ -23,20 +23,32 @@ def official(path, names):
     return scope
 
 
-def check_predictions(lb, hp):
+def check_predictions(lb, hp, mode='smoke'):
     qa = official(lb / 'LongBench/metrics.py', ['normalize_answer', 'f1_score', 'qa_f1_score'])
     em = official(hp / 'hotpot_evaluate_v1.py', ['normalize_answer', 'exact_match_score'])
-    rows = run.read(run.ROOT / 'smoke/scores.json')
-    run.check(len(rows) == 50, 'Coverage')
+    rows = run.read(run.ROOT / mode / 'scores.json')
+    count = 50 if mode == 'smoke' else 500
+    run.check(len(rows) == count, 'Coverage')
+    totals = {g: [] for g in run.GROUPS}
     for row in rows:
         answer, refs = row['answer'], row['refs']
         f = max(qa['qa_f1_score'](answer, ref) for ref in refs)
         e = any(em['exact_match_score'](answer, ref) for ref in refs)
         run.check(abs(row['metrics']['f1']-f) < 1e-12 and row['metrics']['em'] == e, row['position'])
+        totals[row['role']].append(f)
     run.check(score('Yes, indeed', ['yes']) == (2/3, 0), 'Special-answer rule')
     run.check(score('The CAT!', ['no', 'cat']) == (1, 1), 'Multiple references')
     run.check(score('  ', ['unknown']) == (0, 0), 'Empty output')
-    print('Official F1 and EM: 50/50; edge cases passed')
+    print(f'Official F1 and EM: {count}/{count}; edge cases passed')
+    # Match the order of floating point operations in LongBench/eval.py.
+    reporting = {}
+    for g, values in totals.items():
+        total = 0.
+        for value in values:
+            total += value
+        reporting[g] = round(100 * total / len(values), 2)
+    print('Official F1 (%)', reporting)
+    return reporting
 
 
 def check_resume():
