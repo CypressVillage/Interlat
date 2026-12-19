@@ -1,4 +1,4 @@
-"""Evaluate kvloom's published HotpotQA translator on the non-overlapping dev probe."""
+"""Evaluate the public translator on the filtered dev probe or full validation split."""
 import argparse
 import json
 from pathlib import Path
@@ -14,13 +14,14 @@ from .data import digest, load
 from .evaluate import evaluate_pairs
 
 
-def examples(cfg, folder, native):
-    data = json.loads((folder/'dev-input.json').read_text())
+def examples(cfg, folder, native, validation=False):
+    split = 'validation' if validation else 'dev'
+    data = json.loads((folder/f'{split}-input.json').read_text())
     seen = set(data['seen'])
     result = []
-    for row, gold in load(cfg['data'], 'dev', 100, cfg['reference']):
+    for row, gold in load(cfg['data'], split, 5899 if validation else 100, cfg['reference']):
         rid = row['id']
-        if rid in seen:
+        if not validation and rid in seen:
             continue
         if native:
             ex = HotpotQaBridgeDataset().to_example(data['raw'][rid])
@@ -29,7 +30,7 @@ def examples(cfg, folder, native):
             ex = SplitEvidenceExample(rid, row['question'], *contexts, (gold,))
         assert ex.example_id == rid and ex.answers == (gold,) and ex.question == row['question']
         result.append((dict(id=rid,example=ex),gold))
-    assert len(result) == 97
+    assert len(result) == (5899 if validation else 97)
     return result
 
 
@@ -53,6 +54,7 @@ def check_native(net, rows):
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument('out',type=Path)
+    cli.add_argument('--validation', action='store_true')
     args = cli.parse_args()
     folder = Path.home()/'xkv-runs/kvloom-public'
     weights = folder/'llama-3.2-3b-instruct__qwen3-0.6b__hotpotqa-bridge.pt'
@@ -64,7 +66,7 @@ def main():
     args.out.mkdir(parents=True)
     (args.out/'config.json').write_text(json.dumps(cfg,indent=2))
     for protocol in ('native','project'):
-        rows = examples(cfg,folder,protocol=='native')
+        rows = examples(cfg,folder,protocol=='native',args.validation)
         check_native(net, rows)
         evaluate_pairs(net,rows,cfg,args.out/f'{protocol}.jsonl','public-'+protocol)
 

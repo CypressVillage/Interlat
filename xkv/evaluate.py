@@ -13,6 +13,7 @@ import torch
 from .cache import Bridge
 from .channel import serialize, deserialize
 from .data import load, digest
+from .separation import swap_evidence
 
 
 def score(prediction, answer):
@@ -40,6 +41,7 @@ def main():
     cli.add_argument('output', type=Path)
     cli.add_argument('--split', choices=('dev', 'validation'), default='dev')
     cli.add_argument('--count', type=int, default=100)
+    cli.add_argument('--extra',choices=['local','swap_evidence'])
     args = cli.parse_args()
     if args.count < 2:
         cli.error('Mismatch requires at least two examples')
@@ -50,15 +52,17 @@ def main():
     rows = load(cfg['data'], args.split, args.count, cfg['reference'])
     net = Bridge(cfg)
     net.translator.load_state_dict(state['model'])
-    evaluate_pairs(net, rows, cfg, args.output, state['step'])
+    evaluate_pairs(net, rows, cfg, args.output, state['step'], args.extra)
 
 
 @torch.no_grad()
-def evaluate_pairs(net, rows, cfg, output, step):
+def evaluate_pairs(net, rows, cfg, output, step, extra=None):
     if len(rows) < 2:
         raise ValueError('Mismatch requires at least two examples')
     net.eval()
     modes = ('none', 'matched', 'zero', 'mismatch')
+    if extra:
+        modes += (extra,)
     results = {mode: [] for mode in modes}
     # Cyclic shift, retaining only one other sender payload in memory.
     previous = serialize(net.encode(rows[-1][0]))
@@ -72,13 +76,25 @@ def evaluate_pairs(net, rows, cfg, output, step):
                 print('step', step, 'shape', list(message.shape), 'bytes', len(payload))
                 torch.testing.assert_close(deserialize(payload, message.shape, net.device, message.dtype),
                                            message, rtol=0, atol=0)
-            for mode, raw in zip(modes, (None, payload, bytes(len(payload)), previous)):
+            messages = [None, payload, bytes(len(payload)), previous]
+            if extra == 'local':
+                messages.append(bytes(len(payload)))
+            elif extra == 'swap_evidence':
+                messages.append(serialize(net.encode(swap_evidence(row,rows[i-1][0]))))
+            for mode, raw in zip(modes, messages, strict=True):
                 start = clock()
                 received = None if raw is None else deserialize(raw, message.shape, net.device, message.dtype)
-                pred, capped = net.answer(row, received, cfg['max_tokens'])
+                if mode == 'local':
+                    hook = net.translator.cross.register_forward_hook(lambda m,a,o:(torch.zeros_like(o[0]),None))
+                    try:
+                        pred, capped = net.answer(row, received, cfg['max_tokens'])
+                    finally:
+                        hook.remove()
+                else:
+                    pred, capped = net.answer(row, received, cfg['max_tokens'])
                 seconds = clock() - start
                 em, f1 = score(pred, gold)
-                source = rows[i-1][0]['id'] if mode == 'mismatch' else row['id']
+                source = rows[i-1][0]['id'] if mode in ('mismatch','swap_evidence') else row['id']
                 record = dict(id=row['id'], mode=mode, source=source if raw else None,
                               em=em, f1=f1, capped=capped, bytes=len(raw) if raw else 0,
                               receiver_s=seconds, prediction=pred,

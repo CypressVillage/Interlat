@@ -1,5 +1,27 @@
 # HotpotQA-bridge 上的 XKV
 
+## 全部 5,899 道正式验证题
+
+使用下文三组本地训练按开发集交叉熵选出的第 277 步和同一份第三方公开权重。固定种子和题序，不根据验证成绩更换检查点。先准备 C2C、kvloom 及模型和切分数据，再在 Interlat 根目录执行。注意输出目录需为新的目录。
+
+```bash
+uv run --no-sync python -m xkv.prepare_kvloom --validation
+root="$HOME/xkv-runs"
+out="$root/validation-5899"
+mkdir "$out"
+for arm in llama-qwen-70763-s0 kvloom-d kvloom-f; do
+  extra=swap_evidence
+  if [[ $arm == llama-qwen-70763-s0 ]]; then extra=local; fi
+  bash xkv/run.sh -m xkv.evaluate "$root/$arm/best.pt" "$out/$arm.jsonl" --split validation --count 5899 --extra "$extra"
+done
+bash xkv/run.sh -m xkv.public_eval "$out/public" --validation
+bash xkv/run.sh -m xkv.validation_report "$out" "$out/summary.json"
+```
+
+每题先跑无通信、匹配、置零、错配。独立实现另将交叉注意力输出置零，保留本地残差路径（`local`，同时提供零消息；无需理解为实际传输）。两组本地训练的 kvloom 另测同问题仅换发送端五段证据（`swap_evidence`）。两种错配都取前一题，首题取末题。公开权重对两种分配都保留全部题；上游公开脚本可能评估过原始验证集前 80 道桥接题，附排除这些题的描述统计。`validation_report.py` 按题号复查答案、错配、条数、字节数和本地无通信输出一致性。原始预测保存在 GB10 的 `~/xkv-runs/validation-5899/`，汇总提供文件及权重 SHA-256。
+
+汇总表 `modes` 中 F1 为百分制，`em`、`unchanged`、`capped` 是完全匹配、与匹配组回答相同、生成达到上限的题数。`paired` 下每项依次为匹配减该条件的 F1 分差、95% 区间下界和上界；`margin_minus_ce` 下 `matched` 对比匹配组绝对 F1，其余键比较两次训练中匹配相对该条件的分差变化。固定错配映射，按题重抽 10,000 次（NumPy 种子 0），区间不包括换种子、错配方式或多重比较的不确定性。答案出现位置按忽略大小写且两边不紧邻单词字符的原文匹配，项目分配包含标题，上游分配只有正文；该统计不作为推理必要性的判定。
+
 ## 2026-12-19 开发集复核
 
 `dev-scores.csv` 由 `bash xkv/run.sh -m xkv.export_dev` 从 GB10 的 `~/xkv-runs/` 导出。每行一题一个条件。`independent` 是 `llama-qwen-70763-s0`（独立实现），`public-native` / `public-project` 是 `kvloom-e`（第三方权重，两种证据分配），`kvloom-ce` 是 `kvloom-d`（第三方结构重新训练），`kvloom-margin` 是 `kvloom-f`（另加分离损失）。三次本地全量训练均用第 277 步。独立实现的命令为 `bash xkv/run.sh -m xkv.train xkv/configs/llama.json ~/xkv-runs/llama-qwen-70763-s0`。以下 D、E、F 仅用于对应本地目录。各版本按阶段开发，提交的是整合后的源码。
