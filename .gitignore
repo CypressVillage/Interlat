@@ -152,7 +152,9 @@ datasets/
 !examples/**/*.json
 !tests/**/*.json
 !docs/**/*.json
+!xkv/configs/*.json
 *.csv
+!xkv/dev-scores.csv
 *.tsv
 *.h5
 *.hdf5

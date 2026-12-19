@@ -1,0 +1,9 @@
+{
+  "sender": "~/llama32-3b-pilot", "receiver": "~/qwen3-06b-pilot",
+  "data": "~/hotpot-bridge-devonly", "reference": "../repro/hotpot-bridge/fingerprints.json",
+  "translator": "kvloom", "width": 128, "slots": 3, "seed": 0,
+  "train_count": 70763, "dev_count": 2000, "probe_count": 32,
+  "epochs": 1, "batch": 256, "lr": 0.0001, "warmup": 0.1,
+  "weight_decay": 0.01, "clip": 1.0, "eval_every": 50, "max_tokens": 64,
+  "paired_dev_count": 100
+}
